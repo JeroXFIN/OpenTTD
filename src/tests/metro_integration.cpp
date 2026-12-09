@@ -25,6 +25,7 @@
 #include "../road_func.h"
 #include "../road_map.h"
 #include "../settings_type.h"
+#include "../signal_func.h"
 #include "../station_base.h"
 #include "../train.h"
 #include "../train_cmd.h"
@@ -631,4 +632,243 @@ TEST_CASE("A legacy rail bridge keeps the same travel time with metro track pres
 	CHECK(train->x_pos == 16 * static_cast<int>(TILE_SIZE));
 	CHECK(train->GetMovingDirection() == Direction::SW);
 	CHECK(AllPartsOn(train, RailLayer::Surface));
+}
+
+namespace {
+
+void BuildSurfaceSignal(TileIndex tile, SignalType type, Trackdir direction)
+{
+	REQUIRE(Command<Commands::BuildSignal>::Do(DoCommandFlag::Execute, tile, TrackdirToTrack(direction), type,
+			SignalVariant::Electric, false, false, false, type, type, 0, SignalAlongTrackdir(direction)).Succeeded());
+}
+
+void StartTrain(Train *train)
+{
+	REQUIRE(Command<Commands::StartStopVehicle>::Do(DoCommandFlag::Execute, train->index, false).Succeeded());
+}
+
+} // namespace
+
+TEST_CASE("Contested metro junction reservations roll back and the waiting train proceeds", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Track other_branch = FindCurve(DiagDirection::NE, DiagDirection::SE);
+	RailLocation junction_location{fixture.entry_curve, RailLayer::Underground};
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, fixture.entry_curve, other_branch).Succeeded());
+
+	const RailLocation west_signal = Underground(16);
+	const RailLocation east_signal = Underground(20);
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, west_signal.tile, Trackdir::X_SW, false).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, east_signal.tile, Trackdir::X_NE, false).Succeeded());
+	BuildSurfaceSignal(east_signal.tile, SignalType::Block, Trackdir::X_NE);
+	CHECK(IsRailSignalGreen({east_signal.tile}, Trackdir::X_NE));
+	CHECK_FALSE(IsRailSignalGreen(east_signal, Trackdir::X_NE));
+	Train *upper = AssembleConsist(TileXY(5, 7), DiagDirection::SW, 0);
+	PlaceMovingEngine(upper, {TrackTile(21)}, 4);
+	upper->vehstatus.Set(VehState::Stopped);
+	upper->cur_speed = 0;
+	REQUIRE(TryReserveRailTrack(upper->tile, Track::X));
+	REQUIRE(TryReserveRailTrack(east_signal.tile, Track::X));
+	REQUIRE(GetTrainForReservation(east_signal.tile, Track::X) == upper);
+
+	Train *incumbent = AssembleConsist(fixture.west, DiagDirection::SW, 2);
+	fixture.InsertDepotOrder(incumbent, 0, fixture.east);
+	StartTrain(incumbent);
+	for (int i = 0; i < 4000 && GetLayeredReservationOwner(junction_location, fixture.branch) != incumbent->index; ++i) CallVehicleTicks();
+	REQUIRE(GetLayeredReservationOwner(junction_location, fixture.branch) == incumbent->index);
+	REQUIRE(GetLayeredReservationOwner(junction_location, other_branch) == VehicleID::Invalid());
+	incumbent->vehstatus.Set(VehState::Stopped);
+	incumbent->cur_speed = 0;
+
+	Train *waiting = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	fixture.InsertDepotOrder(waiting, 0, fixture.east);
+	PlaceMovingEngine(waiting, Underground(21), 1);
+	waiting->direction = Direction::NE;
+	waiting->dest_tile = fixture.east;
+	const auto before = GetReservedTrackbits(junction_location);
+	const Company *company = Company::Get(METRO_OWNER);
+	const Money money = company->money;
+	const uint infrastructure = company->infrastructure.rail[RAILTYPE_RAIL];
+	CHECK(Command<Commands::RemoveMetroTrack>::Do(DoCommandFlag::Execute, junction_location.tile, fixture.branch).Failed());
+	CHECK(company->money == money);
+	CHECK(company->infrastructure.rail[RAILTYPE_RAIL] == infrastructure);
+	CHECK(GetReservedTrackbits(junction_location) == before);
+	for (int i = 0; i < 100; ++i) {
+		/* This acquires the free east signal and intervening rail before encountering the incumbent. */
+		const auto result = TryReserveLayeredSignal(waiting, Underground(21), Trackdir::X_NE, east_signal, Trackdir::X_NE);
+		REQUIRE(result == false);
+		CHECK(GetReservedTrackbits(east_signal).None());
+		CHECK(GetReservedTrackbits(Underground(19)).None());
+		CHECK_FALSE(IsRailSignalGreen(east_signal, Trackdir::X_NE));
+		CHECK(IsRailSignalGreen({east_signal.tile}, Trackdir::X_NE));
+		CHECK(GetReservedTrackbits(east_signal.tile).Test(Track::X));
+		CHECK(GetReservedTrackbits(junction_location) == before);
+		CHECK(GetLayeredReservationOwner(junction_location, fixture.branch) == incumbent->index);
+		CHECK(GetLayeredReservationOwner(junction_location, other_branch) == VehicleID::Invalid());
+	}
+	const int waiting_x = 21 * TILE_SIZE;
+	bool stopped = false;
+	for (int i = 0; i < 150; ++i) {
+		CallVehicleTicks();
+		stopped |= waiting->cur_speed == 0;
+		CHECK(waiting->x_pos >= waiting_x);
+	}
+	CHECK(waiting->x_pos == waiting_x);
+	CHECK(stopped);
+	CHECK_FALSE(waiting->vehstatus.Test(VehState::Crashed));
+	incumbent->vehstatus.Reset(VehState::Stopped);
+	bool saw_release = false;
+	bool saw_waiting_owner = false;
+	bool saw_independent_holds = false;
+	for (int i = 0; i < 6000 && !AtDepot(waiting, fixture.east); ++i) {
+		CallVehicleTicks();
+		const VehicleID owner = GetLayeredReservationOwner(junction_location, fixture.branch);
+		const VehicleID follower = GetLayeredReservationOwner(junction_location, other_branch);
+		CHECK((owner == VehicleID::Invalid() || follower == VehicleID::Invalid()));
+		if (owner == VehicleID::Invalid()) saw_release = true;
+		if (follower == waiting->index) saw_waiting_owner = true;
+		if (GetLayeredReservationOwner(east_signal, Track::X) == waiting->index) {
+			saw_independent_holds = true;
+			CHECK(GetTrainForReservation(east_signal.tile, Track::X) == upper);
+			CHECK(IsRailSignalGreen({east_signal.tile}, Trackdir::X_NE));
+		}
+		for (const Train *part = incumbent; part != nullptr; part = part->Next()) {
+			CHECK_FALSE(part->vehstatus.Test(VehState::Crashed));
+			if (part->GetRailLocation() == junction_location) CHECK(owner == incumbent->index);
+		}
+		CHECK_FALSE(waiting->vehstatus.Test(VehState::Crashed));
+	}
+	CHECK(saw_release);
+	CHECK(saw_waiting_owner);
+	CHECK(saw_independent_holds);
+	CHECK(AtDepot(waiting, fixture.east));
+	CHECK(GetReservedTrackbits(junction_location).None());
+}
+
+TEST_CASE("Metro one-way signals reject wrong-way routes and native movement", "[metro]")
+{
+	DepotRouteFixture fixture;
+	RailLocation location = Underground(20);
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, location.tile, Trackdir::X_SW, true).Succeeded());
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 1);
+	bool found = false;
+	YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, Underground(22), Trackdir::X_NE, Underground(19), found);
+	CHECK_FALSE(found);
+	YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, Underground(19), Trackdir::X_SW, Underground(22), found);
+	CHECK(found);
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(21), 1);
+	train->direction = Direction::NE;
+	bool stopped = false;
+	for (int i = 0; i < 150; ++i) {
+		CallVehicleTicks();
+		stopped |= train->cur_speed == 0;
+		CHECK(train->GetRailLocation() == Underground(21));
+	}
+	CHECK(stopped);
+	CHECK(GetReservedTrackbits(location).None());
+	REQUIRE(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, location.tile, Trackdir::X_SW).Succeeded());
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 0);
+	YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, Underground(22), Trackdir::X_NE, Underground(19), found);
+	CHECK(found);
+}
+
+TEST_CASE("Layered path holds cross portals and remain until the tail clears", "[metro]")
+{
+	DepotRouteFixture fixture;
+	BuildSurfaceSignal(TrackTile(9), SignalType::Path, Trackdir::X_SW);
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	RailLocation upper{TrackTile(12)};
+	RailLocation lower = Underground(13);
+	bool saw_path = false;
+	bool saw_straddle = false;
+	bool saw_tail_release = false;
+	for (int i = 0; i < 6000 && !AtDepot(train, fixture.east); ++i) {
+		CallVehicleTicks();
+		const auto upper_owner = GetLayeredReservationOwner(upper, Track::X);
+		const auto lower_owner = GetLayeredReservationOwner(lower, Track::X);
+		saw_path |= upper_owner == train->index && lower_owner == train->index;
+		if (train->GetMovingFront()->rail_layer == RailLayer::Underground && train->GetMovingBack()->rail_layer == RailLayer::Surface) {
+			saw_straddle = true;
+		}
+		for (const Train *part = train; part != nullptr; part = part->Next()) {
+			if (part->GetRailLocation() == upper) CHECK(upper_owner == train->index);
+			if (part->GetRailLocation() == lower) CHECK(lower_owner == train->index);
+		}
+		if (train->GetMovingBack()->GetRailLocation() == Underground(14) &&
+				upper_owner == VehicleID::Invalid() && lower_owner == VehicleID::Invalid()) saw_tail_release = true;
+	}
+	CHECK(saw_path);
+	CHECK(saw_straddle);
+	CHECK(saw_tail_release);
+	CHECK(AtDepot(train, fixture.east));
+	CHECK(GetReservedTrackbits(upper).None());
+	CHECK(GetReservedTrackbits(lower).None());
+	CHECK_FALSE(HasLayeredTrainReservation(train));
+}
+
+TEST_CASE("Connected surface block signals observe underground occupancy without aliasing", "[metro]")
+{
+	DepotRouteFixture fixture;
+	RailLocation connected{TrackTile(9)};
+	RailLocation independent{TrackTile(20)};
+	BuildSurfaceSignal(connected.tile, SignalType::Block, Trackdir::X_SW);
+	BuildSurfaceSignal(independent.tile, SignalType::Block, Trackdir::X_SW);
+	REQUIRE(IsRailSignalGreen(connected, Trackdir::X_SW));
+	REQUIRE(IsRailSignalGreen(independent, Trackdir::X_SW));
+
+	for (uint x : {8, 9}) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), Track::X).Succeeded());
+	Train *detached = AssembleConsist(TileXY(5, 7), DiagDirection::SW, 0);
+	PlaceMovingEngine(detached, Underground(8), 14);
+	for (int i = 0; i < 60 && detached->tile == TrackTile(8); ++i) CallVehicleTicks();
+	REQUIRE(detached->GetRailLocation() == Underground(9));
+	CHECK(IsRailSignalGreen(connected, Trackdir::X_SW));
+	CHECK(IsRailSignalGreen(independent, Trackdir::X_SW));
+	delete detached;
+
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(19), 14);
+	for (int i = 0; i < 60 && train->tile == TrackTile(19); ++i) CallVehicleTicks();
+	REQUIRE(train->GetRailLocation() == Underground(20));
+	CHECK_FALSE(IsRailSignalGreen(connected, Trackdir::X_SW));
+	CHECK(IsRailSignalGreen(independent, Trackdir::X_SW));
+	delete train;
+	CHECK(IsRailSignalGreen(connected, Trackdir::X_SW));
+	CHECK(IsRailSignalGreen(independent, Trackdir::X_SW));
+}
+
+TEST_CASE("Reversal crash and consist removal abandon unused layered reservations", "[metro]")
+{
+	DepotRouteFixture fixture;
+	RailLocation entry = Underground(16);
+	RailLocation junction = Underground(18);
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, entry.tile, Trackdir::X_SW, false).Succeeded());
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 2);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	for (int i = 0; i < 4000 && !HasLayeredTrainReservation(train); ++i) CallVehicleTicks();
+	REQUIRE(GetLayeredReservationOwner(junction, fixture.branch) == train->index);
+	SECTION("Reversal releases the planned but unoccupied junction") {
+		REQUIRE(Command<Commands::ReverseTrainDirection>::Do(DoCommandFlag::Execute, train->index, false).Succeeded());
+		CHECK_FALSE(HasLayeredReservation(junction));
+	}
+	SECTION("Crash releases its unoccupied route and protects the wreck until removal") {
+		for (int i = 0; i < 200 && train->GetMovingFront()->GetRailLocation() != entry; ++i) CallVehicleTicks();
+		REQUIRE(train->GetMovingFront()->GetRailLocation() == entry);
+		train->Crash();
+		CHECK_FALSE(HasLayeredReservation(junction));
+		CHECK(GetLayeredReservationOwner(entry, Track::X) == train->index);
+		CHECK(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, entry.tile, Trackdir::X_SW).Failed());
+		delete train;
+		CHECK_FALSE(HasLayeredReservation(entry));
+		CHECK(GetReservedTrackbits(entry).None());
+	}
+	SECTION("Removing a consist releases the plan and the entry rail") {
+		delete train;
+		CHECK_FALSE(HasLayeredReservation(junction));
+		CHECK(GetReservedTrackbits(entry).None());
+	}
+	CHECK_FALSE(IsRailSignalGreen(entry, Trackdir::X_SW));
 }

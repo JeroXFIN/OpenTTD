@@ -27,6 +27,17 @@ bool TryReserveRailTrack(RailLocation location, Track t, bool trigger_stations =
 void UnreserveRailTrack(TileIndex tile, Track t);
 void UnreserveRailTrack(RailLocation location, Track t);
 
+VehicleID GetLayeredReservationOwner(RailLocation location, Track track);
+bool HasLayeredReservation(RailLocation location);
+bool HasLayeredTrainReservation(const Train *train);
+Track GetLayeredReservedTrack(const Train *train, RailLocation location, TrackBits tracks);
+bool CanEnterLayeredReservedTrack(const Train *train, RailLocation location, Track track);
+std::optional<bool> TryReserveLayeredSignal(const Train *train, RailLocation origin, Trackdir origin_direction,
+		RailLocation entry, Trackdir entry_direction);
+bool ReleaseLayeredTrack(const Train *train, RailLocation location, Track track, const Train *leaving = nullptr);
+void ReleaseLayeredTrainReservation(const Train *train, bool remove_occupied = false);
+void ResetLayeredReservations();
+
 /** This struct contains information about the end of a reserved path. */
 struct PBSTileInfo {
 	TileIndex tile;      ///< Tile the path ends, INVALID_TILE if no valid path was found.

@@ -13,6 +13,7 @@
 #include "vehicle_func.h"
 #include "newgrf_station.h"
 #include "pathfinder/follow_track.hpp"
+#include "pathfinder/yapf/yapf.h"
 
 #include "safeguards.h"
 
@@ -223,6 +224,213 @@ void UnreserveRailTrack(RailLocation location, Track track)
 	SetMetroTrackReservation(location.tile, reserved);
 }
 
+namespace {
+
+using ReservationKey = std::pair<RailLocation, Track>;
+
+struct LayeredReservation {
+	VehicleID owner;
+	Trackdir direction;
+};
+
+std::map<ReservationKey, LayeredReservation> _layered_reservations;
+std::map<VehicleID, size_t> _layered_train_reservations;
+
+bool TrackOccupiedBy(RailLocation location, Track track, const Train *owner, bool same_train, const Train *leaving = nullptr)
+{
+	return HasVehicleOnTile(location.tile, [&](const Vehicle *vehicle) {
+		if (vehicle == leaving || vehicle->type != VehicleType::Train || (vehicle->First() == owner) != same_train) return false;
+		const Train *part = Train::From(vehicle);
+		if (part->rail_layer != location.layer || part->track == Track::Depot) return false;
+		if (part->track == Track::Wormhole) return location.layer == RailLayer::Surface;
+		return TrackOverlapsTracks(part->track, track);
+	});
+}
+
+auto FirstLayeredReservation(RailLocation location)
+{
+	return _layered_reservations.lower_bound({location, Track::Begin});
+}
+
+void DropLayeredReservation(std::map<ReservationKey, LayeredReservation>::iterator entry)
+{
+	const auto &[location, track] = entry->first;
+	const auto [owner, direction] = entry->second;
+	if (HasRailPathSignal(location, direction)) SetRailPathSignalGreen(location, direction, false);
+	UnreserveRailTrack(location, track);
+	_layered_reservations.erase(entry);
+	auto count = _layered_train_reservations.find(owner);
+	if (--count->second == 0) _layered_train_reservations.erase(count);
+}
+
+bool IsLayeredDepot(RailLocation location)
+{
+	return location.layer == RailLayer::Surface && IsRailDepotTile(location.tile);
+}
+
+bool IsLayeredCrossing(RailLocation location)
+{
+	return location.layer == RailLayer::Surface && IsLevelCrossingTile(location.tile);
+}
+
+/** Stage crossing bits without changing the barriers until the transaction commits. */
+bool AcquireLayeredTrack(RailLocation location, Track track)
+{
+	if (!IsLayeredCrossing(location)) return TryReserveRailTrack(location, track, false);
+	if (HasCrossingReservation(location.tile)) return false;
+	SetCrossingReservation(location.tile, true);
+	return true;
+}
+
+void RollBackLayeredTrack(RailLocation location, Track track)
+{
+	if (IsLayeredCrossing(location)) {
+		SetCrossingReservation(location.tile, false);
+	} else {
+		UnreserveRailTrack(location, track);
+	}
+}
+
+} // namespace
+
+VehicleID GetLayeredReservationOwner(RailLocation location, Track track)
+{
+	auto entry = _layered_reservations.find({location, track});
+	return entry == _layered_reservations.end() ? VehicleID::Invalid() : entry->second.owner;
+}
+
+bool HasLayeredReservation(RailLocation location)
+{
+	if (_layered_reservations.empty()) return false;
+	auto entry = FirstLayeredReservation(location);
+	return entry != _layered_reservations.end() && entry->first.first == location;
+}
+
+bool HasLayeredTrainReservation(const Train *train)
+{
+	return _layered_train_reservations.contains(train->index);
+}
+
+Track GetLayeredReservedTrack(const Train *train, RailLocation location, TrackBits tracks)
+{
+	if (!HasLayeredTrainReservation(train)) return Track::Invalid;
+	for (Track track : tracks) {
+		if (GetLayeredReservationOwner(location, track) == train->index) return track;
+	}
+	return Track::Invalid;
+}
+
+bool CanEnterLayeredReservedTrack(const Train *train, RailLocation location, Track track)
+{
+	if (_layered_reservations.empty()) return true;
+	for (auto entry = FirstLayeredReservation(location); entry != _layered_reservations.end() && entry->first.first == location; ++entry) {
+		if (entry->second.owner != train->index && TrackOverlapsTracks(TrackBits{entry->first.second}, track)) return false;
+	}
+	return true;
+}
+
+std::optional<bool> TryReserveLayeredSignal(const Train *train, RailLocation origin, Trackdir origin_direction,
+		RailLocation entry, Trackdir entry_direction)
+{
+	if (!HasRailPathSignal(entry, entry_direction)) return std::nullopt;
+	auto held_entry = _layered_reservations.find({entry, TrackdirToTrack(entry_direction)});
+	if (held_entry != _layered_reservations.end() && held_entry->second.owner == train->index &&
+			held_entry->second.direction == entry_direction) return true;
+	if (entry.layer == RailLayer::Surface && !HasMetroRail()) return std::nullopt;
+
+	auto path = YapfFindLayeredSignalPath(train, origin, origin_direction);
+	bool layered = origin.layer == RailLayer::Underground || entry.layer == RailLayer::Underground ||
+			std::ranges::any_of(path, [](const LayeredRailTrack &step) { return step.location.layer == RailLayer::Underground; });
+	if (!layered) return std::nullopt;
+	if (path.empty() || path.front().location != entry || path.front().direction != entry_direction) return false;
+
+	/* Leave room for the whole train past the last junction or connector before
+	 * treating another signal or an end of line as a safe waiting point. */
+	uint room = 0;
+	RailLocation previous = origin;
+	Trackdir previous_direction = origin_direction;
+	for (size_t i = 0; i < path.size(); ++i) {
+		const auto &[location, direction] = path[i];
+		if (MetroStep(previous, TrackdirToExitdir(previous_direction)) != location) return false;
+		previous = location;
+		previous_direction = direction;
+		if (IsLayeredDepot(location)) {
+			path.resize(i + 1);
+			break;
+		}
+		if (GetMetroTrackBits(location).Count() != 1 || IsMetroPortalFootprint(location.tile) ||
+				IsLayeredCrossing(location)) {
+			room = 0;
+		} else {
+			room += IsDiagonalTrackdir(direction) ? TILE_SIZE : TILE_SIZE / 2;
+		}
+		const bool safe = room >= train->gcache.cached_total_length + TILE_SIZE;
+		if (i + 1 == path.size()) {
+			if (!safe) return false;
+			break;
+		}
+		if (safe && HasRailSignal(path[i + 1].location, path[i + 1].direction)) {
+			path.resize(i + 1);
+			break;
+		}
+	}
+
+	std::vector<ReservationKey> acquired;
+	for (const auto &[location, direction] : path) {
+		Track track = TrackdirToTrack(direction);
+		if (GetLayeredReservationOwner(location, track) == train->index) continue;
+		if (GetLayeredReservationOwner(location, track) == VehicleID::Invalid() &&
+				GetReservedTrackbits(location).Test(track) && TrackOccupiedBy(location, track, train, true)) continue;
+		if (TrackOccupiedBy(location, track, train, false) ||
+				(HasRailSignal(location, direction) && !HasRailPathSignal(location, direction) && !IsRailSignalGreen(location, direction)) ||
+				!AcquireLayeredTrack(location, track)) {
+			for (auto key = acquired.rbegin(); key != acquired.rend(); ++key) RollBackLayeredTrack(key->first, key->second);
+			return false;
+		}
+		acquired.emplace_back(location, track);
+	}
+	/* Signal aspects and owner records are published only after every hold succeeded. */
+	for (const auto &[location, direction] : path) {
+		auto [held, inserted] = _layered_reservations.emplace(ReservationKey{location, TrackdirToTrack(direction)}, LayeredReservation{train->index, direction});
+		if (inserted) {
+			++_layered_train_reservations[train->index];
+		} else if (held->second.direction != direction) {
+			if (HasRailPathSignal(location, held->second.direction)) SetRailPathSignalGreen(location, held->second.direction, false);
+			held->second.direction = direction;
+		}
+		if (HasRailPathSignal(location, direction)) SetRailPathSignalGreen(location, direction, true);
+	}
+	for (const auto &[location, track] : acquired) {
+		if (IsLayeredCrossing(location)) UpdateLevelCrossing(location.tile, false);
+	}
+	return true;
+}
+
+bool ReleaseLayeredTrack(const Train *train, RailLocation location, Track track, const Train *leaving)
+{
+	auto entry = _layered_reservations.find({location, track});
+	if (entry == _layered_reservations.end()) return false;
+	if (entry->second.owner == train->index && !TrackOccupiedBy(location, track, train, true, leaving)) DropLayeredReservation(entry);
+	return true;
+}
+
+void ReleaseLayeredTrainReservation(const Train *train, bool remove_occupied)
+{
+	if (!HasLayeredTrainReservation(train)) return;
+	for (auto entry = _layered_reservations.begin(); entry != _layered_reservations.end();) {
+		auto current = entry++;
+		if (current->second.owner != train->index) continue;
+		const auto &[location, track] = current->first;
+		if (remove_occupied || !TrackOccupiedBy(location, track, train, true)) DropLayeredReservation(current);
+	}
+}
+
+void ResetLayeredReservations()
+{
+	_layered_reservations.clear();
+	_layered_train_reservations.clear();
+}
+
 
 /**
  * Follow a reservation starting from a specific tile to the end.
@@ -383,6 +591,8 @@ PBSTileInfo FollowTrainReservation(const Train *consist, Vehicle **train_on_res)
 Train *GetTrainForReservation(TileIndex tile, Track track)
 {
 	assert(HasReservedTracks(tile, track));
+	VehicleID layered_owner = GetLayeredReservationOwner({tile}, track);
+	if (layered_owner != VehicleID::Invalid()) return Train::GetIfValid(layered_owner);
 	Trackdir  trackdir = TrackToTrackdir(track);
 
 	RailTypes rts = GetRailTypeInfo(GetTileRailType(tile))->compatible_railtypes;

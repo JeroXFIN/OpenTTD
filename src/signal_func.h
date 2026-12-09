@@ -58,6 +58,8 @@ enum class SigSegState : uint8_t {
 	Path, ///< Segment is a path segment
 };
 
+struct RailLocation;
+SigSegState UpdateSignalsOnSegment(RailLocation location, DiagDirection side, Owner owner);
 SigSegState UpdateSignalsOnSegment(TileIndex tile, DiagDirection side, Owner owner);
 void SetSignalsOnBothDir(TileIndex tile, Track track, Owner owner);
 void AddTrackToSignalBuffer(TileIndex tile, Track track, Owner owner);

@@ -74,6 +74,8 @@ Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin
 
 /** Resolve the train's current order over both rail layers. */
 Track YapfMetroChooseTrainTrack(const Train *train, RailLocation origin, Trackdir trackdir, bool &uses_metro);
+struct LayeredRailTrack;
+std::vector<LayeredRailTrack> YapfFindLayeredSignalPath(const Train *train, RailLocation origin, Trackdir trackdir);
 
 /**
  * Used when user sends road vehicle to the nearest depot or if road vehicle needs servicing using YAPF.

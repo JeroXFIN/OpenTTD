@@ -8,6 +8,7 @@
 /** @file vehicle.cpp Base implementations of all vehicles. */
 
 #include "stdafx.h"
+#include "pbs.h"
 #include "error.h"
 #include "roadveh.h"
 #include "ship.h"
@@ -833,6 +834,25 @@ void Vehicle::HandlePathfindingResult(bool path_found)
 void Vehicle::PreDestructor()
 {
 	if (CleaningPool()) return;
+	if (this->type == VehicleType::Train) {
+		Train *part = Train::From(this);
+		if (part->IsFrontEngine()) ReleaseLayeredTrainReservation(part, true);
+		if (part->rail_layer == RailLayer::Underground) {
+			RailLocation location = part->GetRailLocation();
+			Track track = FindFirstTrack(part->track);
+			UpdateVehicleTileHash(this, true);
+			if (IsValidTrack(track) && GetLayeredReservationOwner(location, track) == VehicleID::Invalid() &&
+					!HasVehicleOnTile(location.tile, [&](const Vehicle *other) {
+						return other->type == VehicleType::Train && Train::From(other)->rail_layer == RailLayer::Underground &&
+								Train::From(other)->track.Test(track);
+					})) {
+				UnreserveRailTrack(location, track);
+				Trackdir direction = TrackToTrackdir(track);
+				UpdateSignalsOnSegment(location, TrackdirToExitdir(direction), this->owner);
+				UpdateSignalsOnSegment(location, TrackdirToExitdir(ReverseTrackdir(direction)), this->owner);
+			}
+		}
+	}
 
 	if (Station::IsValidID(this->last_station_visited)) {
 		Station *st = Station::Get(this->last_station_visited);
@@ -1574,6 +1594,7 @@ void VehicleEnterDepot(Vehicle *v)
 	switch (v->type) {
 		case VehicleType::Train: {
 			Train *t = Train::From(v);
+			ReleaseLayeredTrainReservation(t, true);
 			SetWindowClassesDirty(WindowClass::TrainList);
 			/* Clear path reservation */
 			SetDepotReservation(t->tile, false);

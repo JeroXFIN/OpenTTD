@@ -29,6 +29,11 @@ struct RailLocation {
 	constexpr auto operator<=>(const RailLocation &) const = default;
 };
 
+struct LayeredRailTrack {
+	RailLocation location;
+	Trackdir direction;
+};
+
 /** Height of level underground rail in world units. */
 static constexpr int METRO_RAIL_Z = -static_cast<int>(TILE_HEIGHT);
 
@@ -44,6 +49,11 @@ RailType GetMetroRailType(RailLocation location);
 Owner GetMetroRailOwner(RailLocation location);
 int GetMetroRailZ(RailLocation location, int x, int y);
 bool MetroRailMaySlope(RailLocation location);
+bool HasRailSignal(RailLocation location, Trackdir direction);
+bool HasRailPathSignal(RailLocation location, Trackdir direction);
+bool IsRailOnewaySignalBlocking(RailLocation location, Trackdir direction);
+bool IsRailSignalGreen(RailLocation location, Trackdir direction);
+void SetRailPathSignalGreen(RailLocation location, Trackdir direction, bool green);
 
 TrackBits GetMetroTrackReservation(TileIndex tile);
 void SetMetroTrackReservation(TileIndex tile, TrackBits reservation);

@@ -14,6 +14,7 @@
 #include "vehicle_func.h"
 #include "viewport_func.h"
 #include "train.h"
+#include "metro_rail.h"
 #include "company_base.h"
 
 #include "table/signal_data.h"
@@ -59,7 +60,7 @@ private:
 
 	/** Element of set */
 	struct SSdata {
-		TileIndex tile;
+		RailLocation tile;
 		Tdir dir;
 	} data[items];
 
@@ -120,7 +121,7 @@ public:
 	 * @param dir and dir to remove
 	 * @return element was found and removed
 	 */
-	bool Remove(TileIndex tile, Tdir dir)
+	bool Remove(RailLocation tile, Tdir dir)
 	{
 		for (uint i = 0; i < this->n; i++) {
 			if (this->data[i].tile == tile && this->data[i].dir == dir) {
@@ -138,7 +139,7 @@ public:
 	 * @param dir and dir to find
 	 * @return true iff the tile & dir element was found
 	 */
-	bool IsIn(TileIndex tile, Tdir dir)
+	bool IsIn(RailLocation tile, Tdir dir)
 	{
 		for (uint i = 0; i < this->n; i++) {
 			if (this->data[i].tile == tile && this->data[i].dir == dir) return true;
@@ -154,7 +155,7 @@ public:
 	 * @param dir and dir to add
 	 * @return true iff the item could be added (set wasn't full)
 	 */
-	bool Add(TileIndex tile, Tdir dir)
+	bool Add(RailLocation tile, Tdir dir)
 	{
 		if (this->IsFull()) {
 			overflowed = true;
@@ -175,7 +176,7 @@ public:
 	 * @param dir pointer where dir is written to
 	 * @return false iff the set was empty
 	 */
-	bool Get(TileIndex *tile, Tdir *dir)
+	bool Get(RailLocation *tile, Tdir *dir)
 	{
 		if (this->n == 0) return false;
 
@@ -217,7 +218,7 @@ static bool IsTrainAndNotInDepot(const Vehicle *v)
  * @param d2 direction (tile side) we are leaving
  * @return false iff reverse direction was in Todo set
  */
-static inline bool CheckAddToTodoSet(TileIndex t1, DiagDirection d1, TileIndex t2, DiagDirection d2)
+static inline bool CheckAddToTodoSet(RailLocation t1, DiagDirection d1, RailLocation t2, DiagDirection d2)
 {
 	_globset.Remove(t1, d1); // it can be in Global but not in Todo
 	_globset.Remove(t2, d2); // remove in all cases
@@ -241,8 +242,9 @@ static inline bool CheckAddToTodoSet(TileIndex t1, DiagDirection d1, TileIndex t
  * @param d2 direction (tile side) we are leaving
  * @return false iff the Todo buffer would be overrun
  */
-static inline bool MaybeAddToTodoSet(TileIndex t1, DiagDirection d1, TileIndex t2, DiagDirection d2)
+static inline bool MaybeAddToTodoSet(RailLocation t1, DiagDirection d1, RailLocation t2, DiagDirection d2)
 {
+	if (t1.tile == INVALID_TILE) return true;
 	if (!CheckAddToTodoSet(t1, d1, t2, d2)) return true;
 
 	return _tbdset.Add(t1, d1);
@@ -266,6 +268,13 @@ enum class SigFlag : uint8_t {
 /** Bitset of \c SigFlag elements. */
 using SigFlags = EnumBitSet<SigFlag, uint16_t>;
 
+/** Follow a reciprocal portal edge when the rail block has one. */
+static RailLocation SignalNeighbour(RailLocation location, DiagDirection direction)
+{
+	if (HasMetroRail()) return MetroStep(location, direction);
+	return {location.tile + TileOffsByDiagDir(direction)};
+}
+
 /**
  * Search signal block
  *
@@ -276,12 +285,47 @@ static SigFlags ExploreSegment(Owner owner)
 {
 	SigFlags flags{};
 
-	TileIndex tile = INVALID_TILE; // Stop GCC from complaining about a possibly uninitialized variable (issue #8280).
+	RailLocation location;
 	DiagDirection enterdir = DiagDirection::Invalid;
 
-	while (_tbdset.Get(&tile, &enterdir)) { // tile and enterdir are initialized here, unless I'm mistaken.
-		TileIndex oldtile = tile; // tile we are leaving
+	while (_tbdset.Get(&location, &enterdir)) {
+		TileIndex tile = location.tile;
+		if (!IsValidTile(tile)) continue;
 		DiagDirection exitdir = enterdir == DiagDirection::Invalid ? DiagDirection::Invalid : ReverseDiagDir(enterdir); // expected new exit direction (for straight line)
+
+		if (location.layer == RailLayer::Underground) {
+			if (!IsValidDiagDirection(enterdir) || GetMetroRailOwner(location) != owner) continue;
+			TrackBits tracks = GetMetroTrackBits(location);
+			if (tracks == TRACK_BIT_HORZ || tracks == TRACK_BIT_VERT) tracks &= _enterdir_to_trackbits[enterdir];
+			TrackBits reachable = tracks & _enterdir_to_trackbits[enterdir];
+			if (reachable.None()) continue;
+
+			if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, [&](const Vehicle *vehicle) {
+				if (vehicle->type != VehicleType::Train) return false;
+				const Train *train = Train::From(vehicle);
+				return train->rail_layer == RailLayer::Underground &&
+						(train->track.Any(tracks) || TracksOverlap(train->track | tracks));
+			})) flags.Set(SigFlag::Train);
+			if (tracks.Count() > 1) flags.Set(SigFlag::Split);
+
+			bool at_signal = false;
+			for (Trackdir direction : TrackBitsToTrackdirBits(reachable) & _enterdir_to_trackdirbits[enterdir]) {
+				if (!HasRailSignal(location, direction) && !HasRailSignal(location, ReverseTrackdir(direction))) continue;
+				at_signal = true;
+				flags.Set(SigFlag::Pbs);
+				if (HasRailSignal(location, ReverseTrackdir(direction))) {
+					if (flags.Test(SigFlag::Enter)) flags.Set(SigFlag::MultiEnter);
+					flags.Set(SigFlag::Enter);
+				}
+			}
+			if (at_signal) continue;
+
+			for (DiagDirection dir : EnumRange(DiagDirection::End)) {
+				if (dir == enterdir || !tracks.Any(_enterdir_to_trackbits[dir])) continue;
+				if (!MaybeAddToTodoSet(MetroStep(location, dir), ReverseDiagDir(dir), location, dir)) return flags | SigFlag::Full;
+			}
+			continue;
+		}
 
 		switch (GetTileType(tile)) {
 			case TileType::Railway: {
@@ -291,7 +335,7 @@ static SigFlags ExploreSegment(Owner owner)
 					if (enterdir == DiagDirection::Invalid) { // from 'inside' - train just entered or left the depot
 						if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, IsTrainAndNotInDepot)) flags.Set(SigFlag::Train);
 						exitdir = GetRailDepotDirection(tile);
-						tile += TileOffsByDiagDir(exitdir);
+
 						enterdir = ReverseDiagDir(exitdir);
 						break;
 					} else if (enterdir == GetRailDepotDirection(tile)) { // entered a depot
@@ -332,7 +376,7 @@ static SigFlags ExploreSegment(Owner owner)
 							if (flags.Test(SigFlag::Enter)) flags.Set(SigFlag::MultiEnter);
 							flags.Set(SigFlag::Enter);
 
-							if (!_tbuset.Add(tile, reversedir)) return flags | SigFlag::Full;
+							if (!_tbuset.Add(location, reversedir)) return flags | SigFlag::Full;
 						}
 						if (HasSignalOnTrackdir(tile, trackdir) && !IsOnewaySignal(tile, track)) flags.Set(SigFlag::Pbs);
 
@@ -352,9 +396,9 @@ static SigFlags ExploreSegment(Owner owner)
 
 				for (DiagDirection dir : EnumRange(DiagDirection::End)) { // test all possible exit directions
 					if (dir != enterdir && tracks.Any(_enterdir_to_trackbits[dir])) { // any accessible track?
-						TileIndex newtile = tile + TileOffsByDiagDir(dir);  // new tile to check
+						RailLocation newtile = SignalNeighbour(location, dir);
 						DiagDirection newdir = ReverseDiagDir(dir); // direction we are entering from
-						if (!MaybeAddToTodoSet(newtile, newdir, tile, dir)) return flags | SigFlag::Full;
+						if (!MaybeAddToTodoSet(newtile, newdir, location, dir)) return flags | SigFlag::Full;
 					}
 				}
 
@@ -368,7 +412,7 @@ static SigFlags ExploreSegment(Owner owner)
 				if (IsStationTileBlocked(tile)) continue; // 'eye-candy' station tile
 
 				if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, IsTrainAndNotInDepot)) flags.Set(SigFlag::Train);
-				tile += TileOffsByDiagDir(exitdir);
+
 				break;
 
 			case TileType::Road:
@@ -377,7 +421,7 @@ static SigFlags ExploreSegment(Owner owner)
 				if (DiagDirToAxis(enterdir) == GetCrossingRoadAxis(tile)) continue; // different axis
 
 				if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, IsTrainAndNotInDepot)) flags.Set(SigFlag::Train);
-				tile += TileOffsByDiagDir(exitdir);
+
 				break;
 
 			case TileType::TunnelBridge: {
@@ -389,7 +433,7 @@ static SigFlags ExploreSegment(Owner owner)
 					if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, IsTrainAndNotInDepot)) flags.Set(SigFlag::Train);
 					enterdir = dir;
 					exitdir = ReverseDiagDir(dir);
-					tile += TileOffsByDiagDir(exitdir); // just skip to next tile
+					/* Continue from the surface exit. */
 				} else { // NOT incoming from the wormhole!
 					if (ReverseDiagDir(enterdir) != dir) continue;
 					if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, IsTrainAndNotInDepot)) flags.Set(SigFlag::Train);
@@ -404,7 +448,8 @@ static SigFlags ExploreSegment(Owner owner)
 				continue; // continue the while() loop
 		}
 
-		if (!MaybeAddToTodoSet(tile, enterdir, oldtile, exitdir)) return flags | SigFlag::Full;
+		RailLocation next = exitdir == DiagDirection::Invalid ? RailLocation{tile} : SignalNeighbour(location, exitdir);
+		if (!MaybeAddToTodoSet(next, enterdir, location, exitdir)) return flags | SigFlag::Full;
 	}
 
 	return flags;
@@ -418,10 +463,11 @@ static SigFlags ExploreSegment(Owner owner)
  */
 static void UpdateSignalsAroundSegment(SigFlags flags)
 {
-	TileIndex tile = INVALID_TILE; // Stop GCC from complaining about a possibly uninitialized variable (issue #8280).
+	RailLocation location;
 	Trackdir trackdir = Trackdir::Invalid;
 
-	while (_tbuset.Get(&tile, &trackdir)) {
+	while (_tbuset.Get(&location, &trackdir)) {
+		TileIndex tile = location.tile;
 		assert(HasSignalOnTrackdir(tile, trackdir));
 
 		Track track = TrackdirToTrack(trackdir);
@@ -459,7 +505,7 @@ static void UpdateSignalsAroundSegment(SigFlags flags)
 			if (IsPresignalExit(tile, TrackdirToTrack(trackdir))) {
 				/* for pre-signal exits, add block to the global set */
 				DiagDirection exitdir = TrackdirToExitdir(ReverseTrackdir(trackdir));
-				_globset.Add(tile, exitdir); // do not check for full global set, first update all signals
+				_globset.Add({tile}, exitdir); // do not check for full global set, first update all signals
 			}
 			SetSignalStateByTrackdir(tile, trackdir, newstate);
 			MarkTileDirtyByTile(tile);
@@ -492,10 +538,12 @@ static SigSegState UpdateSignalsInBuffer(Owner owner)
 	bool first = true;  // first block?
 	SigSegState state = SigSegState::Free; // value to return
 
-	TileIndex tile = INVALID_TILE; // Stop GCC from complaining about a possibly uninitialized variable (issue #8280).
+	RailLocation location;
 	DiagDirection dir = DiagDirection::Invalid;
 
-	while (_globset.Get(&tile, &dir)) {
+	while (_globset.Get(&location, &dir)) {
+		TileIndex tile = location.tile;
+		if (!IsValidTile(tile)) continue;
 		assert(_tbuset.IsEmpty());
 		assert(_tbdset.IsEmpty());
 
@@ -504,20 +552,27 @@ static SigSegState UpdateSignalsInBuffer(Owner owner)
 		 * modification of railbits (including both rail building and removal),
 		 * train entering/leaving block, train leaving depot...
 		 */
-		switch (GetTileType(tile)) {
+		if (location.layer == RailLayer::Underground) {
+			if (!IsValidDiagDirection(dir)) continue;
+			if (GetMetroTrackBits(location).Any(_enterdir_to_trackbits[dir])) _tbdset.Add(location, dir);
+			RailLocation adjacent = MetroStep(location, dir);
+			DiagDirection side = ReverseDiagDir(dir);
+			if (GetMetroTrackBits(adjacent).Any(_enterdir_to_trackbits[side])) _tbdset.Add(adjacent, side);
+			if (_tbdset.IsEmpty()) continue;
+		} else switch (GetTileType(tile)) {
 			case TileType::TunnelBridge:
 				/* 'optimization assert' - do not try to update signals when it is not needed */
 				assert(GetTunnelBridgeTransportType(tile) == TransportType::Rail);
 				assert(dir == DiagDirection::Invalid || dir == ReverseDiagDir(GetTunnelBridgeDirection(tile)));
-				_tbdset.Add(tile, DiagDirection::Invalid);  // we can safely start from wormhole centre
-				_tbdset.Add(GetOtherTunnelBridgeEnd(tile), DiagDirection::Invalid);
+				_tbdset.Add({tile}, DiagDirection::Invalid);  // we can safely start from wormhole centre
+				_tbdset.Add({GetOtherTunnelBridgeEnd(tile)}, DiagDirection::Invalid);
 				break;
 
 			case TileType::Railway:
 				if (IsRailDepot(tile)) {
 					/* 'optimization assert' do not try to update signals in other cases */
 					assert(dir == DiagDirection::Invalid || dir == GetRailDepotDirection(tile));
-					_tbdset.Add(tile, DiagDirection::Invalid); // start from depot inside
+					_tbdset.Add({tile}, DiagDirection::Invalid); // start from depot inside
 					break;
 				}
 				[[fallthrough]];
@@ -526,18 +581,18 @@ static SigSegState UpdateSignalsInBuffer(Owner owner)
 			case TileType::Road:
 				if (TrackdirBitsToTrackBits(GetTileTrackStatus(tile, TransportType::Rail, RoadTramType::Invalid).trackdirs).Any(_enterdir_to_trackbits[dir])) {
 					/* only add to set when there is some 'interesting' track */
-					_tbdset.Add(tile, dir);
-					_tbdset.Add(tile + TileOffsByDiagDir(dir), ReverseDiagDir(dir));
+					_tbdset.Add(location, dir);
+					_tbdset.Add(SignalNeighbour(location, dir), ReverseDiagDir(dir));
 					break;
 				}
 				[[fallthrough]];
 
 			default:
 				/* jump to next tile */
-				tile = tile + TileOffsByDiagDir(dir);
+				location = SignalNeighbour(location, dir);
 				dir = ReverseDiagDir(dir);
-				if (TrackdirBitsToTrackBits(GetTileTrackStatus(tile, TransportType::Rail, RoadTramType::Invalid).trackdirs).Any(_enterdir_to_trackbits[dir])) {
-					_tbdset.Add(tile, dir);
+				if (GetMetroTrackBits(location).Any(_enterdir_to_trackbits[dir])) {
+					_tbdset.Add(location, dir);
 					break;
 				}
 				/* happens when removing a rail that wasn't connected at one or both sides */
@@ -609,8 +664,8 @@ void AddTrackToSignalBuffer(TileIndex tile, Track track, Owner owner)
 
 	_last_owner = owner;
 
-	_globset.Add(tile, _search_dir_1[to_underlying(track)]);
-	_globset.Add(tile, _search_dir_2[to_underlying(track)]);
+	_globset.Add({tile}, _search_dir_1[to_underlying(track)]);
+	_globset.Add({tile}, _search_dir_2[to_underlying(track)]);
 
 	if (_globset.Items() >= SIG_GLOB_UPDATE) {
 		/* too many items, force update */
@@ -634,7 +689,7 @@ void AddSideToSignalBuffer(TileIndex tile, DiagDirection side, Owner owner)
 
 	_last_owner = owner;
 
-	_globset.Add(tile, side);
+	_globset.Add({tile}, side);
 
 	if (_globset.Items() >= SIG_GLOB_UPDATE) {
 		/* too many items, force update */
@@ -653,12 +708,18 @@ void AddSideToSignalBuffer(TileIndex tile, DiagDirection side, Owner owner)
  * @param owner owner whose signals we will update
  * @return the state of the signal segment
  */
-SigSegState UpdateSignalsOnSegment(TileIndex tile, DiagDirection side, Owner owner)
+SigSegState UpdateSignalsOnSegment(RailLocation location, DiagDirection side, Owner owner)
 {
-	assert(_globset.IsEmpty());
-	_globset.Add(tile, side);
+	/* Commands may already have queued surface updates before a portal changes. */
+	UpdateSignalsInBuffer();
+	_globset.Add(location, side);
 
 	return UpdateSignalsInBuffer(owner);
+}
+
+SigSegState UpdateSignalsOnSegment(TileIndex tile, DiagDirection side, Owner owner)
+{
+	return UpdateSignalsOnSegment(RailLocation{tile}, side, owner);
 }
 
 

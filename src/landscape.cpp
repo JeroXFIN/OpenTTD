@@ -11,6 +11,7 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "pbs.h"
 #include "bridge_map.h"
 #include "heightmap.h"
 #include "clear_map.h"
@@ -688,6 +689,7 @@ bool IsMapSurroundedByWater()
  */
 CommandCost CmdLandscapeClear(DoCommandFlags flags, TileIndex tile)
 {
+	if (HasLayeredReservation({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	CommandCost cost(ExpensesType::Construction);
 	bool do_clear = false;

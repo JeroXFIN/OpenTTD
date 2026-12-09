@@ -692,10 +692,8 @@ struct MetroTrackFollower {
 		if (this->new_tile != old_tile && Rail90DegTurnDisallowed(GetMetroRailType(old_tile), new_type)) {
 			this->new_td_bits.Reset(TrackdirCrossesTrackdirs(trackdir));
 		}
-		if (this->new_tile.layer == RailLayer::Surface) {
-			for (Trackdir next : this->new_td_bits) {
-				if (HasOnewaySignalBlockingTrackdir(this->new_tile.tile, next)) this->new_td_bits.Reset(next);
-			}
+		for (Trackdir next : this->new_td_bits) {
+			if (IsRailOnewaySignalBlocking(this->new_tile, next)) this->new_td_bits.Reset(next);
 		}
 		return this->new_td_bits.Any();
 	}
@@ -713,6 +711,7 @@ struct MetroRailYapfTypes {
 struct MetroDestination {
 	RailLocation location;
 	StationID station = StationID::Invalid();
+	bool waiting_position = false;
 };
 
 MetroDestination GetMetroOrderDestination(const Train *train)
@@ -756,6 +755,15 @@ struct CYapfMetroRail : CYapfBaseT<MetroRailYapfTypes>, CYapfSegmentCostCacheNon
 
 	bool PfDetectDestination(const MetroRailNode &node) const
 	{
+		if (this->destination.waiting_position) {
+			if (node.parent == nullptr) return false;
+			RailLocation location = node.GetLocation();
+			if (location.layer == RailLayer::Surface && IsRailDepotTile(location.tile)) return true;
+			if (GetMetroTrackBits(location).Count() != 1 || IsMetroPortalFootprint(location.tile)) return false;
+			MetroTrackFollower next;
+			if (!next.Follow(this->owner, this->railtypes, location, node.GetTrackdir(), this->use_cache)) return true;
+			return next.new_td_bits.Count() == 1 && HasRailSignal(next.new_tile, FindFirstTrackdir(next.new_td_bits));
+		}
 		if (this->destination.station != StationID::Invalid()) {
 			return node.key.layer == RailLayer::Surface && HasStationTileRail(node.GetTile()) &&
 					GetStationIndex(node.GetTile()) == this->destination.station &&
@@ -775,7 +783,7 @@ struct MetroRoute {
 };
 
 MetroRoute FindMetroRoute(Owner owner, RailTypes railtypes, RailLocation origin, Trackdir origin_trackdir,
-		MetroDestination destination, int max_cost = 0, bool use_cache = true)
+		MetroDestination destination, int max_cost = 0, bool use_cache = true, std::vector<LayeredRailTrack> *path = nullptr)
 {
 	if (!IsValidTrackdir(origin_trackdir) || railtypes == INVALID_RAILTYPES) return {};
 
@@ -793,9 +801,11 @@ MetroRoute FindMetroRoute(Owner owner, RailTypes railtypes, RailLocation origin,
 	MetroRoute route{Track::Invalid, static_cast<uint>(first->cost), first->GetTile(), origin.layer == RailLayer::Underground};
 	while (first->parent != nullptr) {
 		route.uses_metro |= first->key.layer == RailLayer::Underground;
+		if (path != nullptr) path->push_back({first->GetLocation(), first->GetTrackdir()});
 		if (first->parent == &start) break;
 		first = first->parent;
 	}
+	if (path != nullptr) std::ranges::reverse(*path);
 	route.first_track = TrackdirToTrack(first->GetTrackdir());
 	return route;
 }
@@ -832,6 +842,15 @@ Track YapfMetroChooseTrainTrack(const Train *train, RailLocation origin, Trackdi
 	}
 	uses_metro = route.uses_metro;
 	return route.first_track;
+}
+
+std::vector<LayeredRailTrack> YapfFindLayeredSignalPath(const Train *train, RailLocation origin, Trackdir trackdir)
+{
+	std::vector<LayeredRailTrack> path;
+	MetroDestination destination = GetMetroOrderDestination(train);
+	if (destination.location.tile == INVALID_TILE && destination.station == StationID::Invalid()) destination.waiting_position = true;
+	FindMetroRoute(train->owner, train->compatible_railtypes, origin, trackdir, destination, 0, true, &path);
+	return path;
 }
 
 Track YapfTrainChooseTrack(const Train *v, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found, bool reserve_track, PBSTileInfo *target, TileIndex *dest)

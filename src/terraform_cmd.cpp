@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "pbs.h"
 #include "command_func.h"
 #include "tilearea_type.h"
 #include "tunnel_map.h"
@@ -214,6 +215,7 @@ std::tuple<CommandCost, Money, TileIndex> CmdTerraformLand(DoCommandFlags flags,
 			/* TileType::Void tiles can be terraformed but as tunnels and bridges
 			 * cannot go under / over these tiles they don't need checking. */
 			if (IsTileType(t, TileType::Void)) continue;
+			if (HasLayeredReservation({t})) return {CommandCost(STR_ERROR_TRAIN_IN_THE_WAY), 0, t};
 			if (IsMetroPortalFootprint(t)) return {CommandCost(STR_ERROR_EXCAVATION_WOULD_DAMAGE), 0, t};
 
 			/* Find new heights of tile corners */

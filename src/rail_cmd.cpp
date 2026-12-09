@@ -425,6 +425,7 @@ static inline bool ValParamTrackOrientation(Track track)
  */
 CommandCost CmdBuildSingleRail(DoCommandFlags flags, TileIndex tile, RailType railtype, Track track, bool auto_remove_signals)
 {
+	if (HasLayeredReservation({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	CommandCost cost(ExpensesType::Construction);
 
@@ -615,6 +616,7 @@ CommandCost CmdBuildSingleRail(DoCommandFlags flags, TileIndex tile, RailType ra
  */
 CommandCost CmdRemoveSingleRail(DoCommandFlags flags, TileIndex tile, Track track)
 {
+	if (HasLayeredReservation({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	CommandCost cost(ExpensesType::Construction);
 	bool crossing = false;
@@ -1072,6 +1074,7 @@ CommandCost CmdBuildTrainDepot(DoCommandFlags flags, TileIndex tile, RailType ra
  */
 CommandCost CmdBuildSingleSignal(DoCommandFlags flags, TileIndex tile, Track track, SignalType sigtype, SignalVariant sigvar, bool convert_signal, bool skip_existing_signals, bool ctrl_pressed, SignalType cycle_start, SignalType cycle_stop, uint8_t num_dir_cycle, uint8_t signals_copy)
 {
+	if (HasLayeredReservation({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	if (sigtype >= SignalType::End || sigvar >= SignalVariant::End) return CMD_ERROR;
 	if (cycle_start > cycle_stop || cycle_stop >= SignalType::End) return CMD_ERROR;
@@ -1483,6 +1486,7 @@ CommandCost CmdBuildSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex 
  */
 CommandCost CmdRemoveSingleSignal(DoCommandFlags flags, TileIndex tile, Track track)
 {
+	if (HasLayeredReservation({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (!ValParamTrackOrientation(track) || !IsPlainRailTile(tile) || !HasTrack(tile, track)) {
 		return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
 	}
@@ -1577,6 +1581,10 @@ CommandCost CmdConvertRail(DoCommandFlags flags, TileIndex tile, TileIndex area_
 
 	auto tilearea = CreateOrthoDiagonalArea(area_end, area_start, diagonal);
 	for (TileIndex cur_tile : tilearea) {
+		if (HasLayeredReservation({cur_tile})) {
+			error = CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+			continue;
+		}
 		if (IsMetroPortalFootprint(cur_tile)) {
 			error = CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 			continue;

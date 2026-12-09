@@ -2042,7 +2042,7 @@ static void ReverseTrainDirection(Train *consist)
 	}
 
 	/* Clear path reservation in front if train is not stuck. */
-	if (!consist->flags.Test(VehicleRailFlag::Stuck)) FreeTrainTrackReservation(consist);
+	if (HasLayeredTrainReservation(consist) || !consist->flags.Test(VehicleRailFlag::Stuck)) FreeTrainTrackReservation(consist);
 
 	/* Check if we were approaching a rail/road-crossing */
 	TileIndex crossing = TrainApproachingCrossingTile(moving_front);
@@ -2303,8 +2303,8 @@ static void CheckNextTrainTile(Train *consist)
 
 	/* Exit if we are inside a depot. */
 	if (moving_front->track == Track::Depot) return;
-	/* The proof of concept reserves occupied metro tracks without signal look-ahead. */
-	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return;
+	/* Layered paths are extended at their next path signal. */
+	if (IsMetroTrainLocation(moving_front->GetRailLocation()) || HasLayeredTrainReservation(consist)) return;
 
 	switch (consist->current_order.GetType()) {
 		/* Exit if we reached our destination depot. */
@@ -2441,6 +2441,7 @@ static bool CheckTrainStayInDepot(Train *v)
  */
 static void ClearPathReservation(const Train *v, TileIndex tile, Trackdir track_dir)
 {
+	if (IsValidTrackdir(track_dir) && ReleaseLayeredTrack(v->First(), {tile, v->rail_layer}, TrackdirToTrack(track_dir), v)) return;
 	if (v->rail_layer == RailLayer::Underground) {
 		UnreserveRailTrack(v->GetRailLocation(), TrackdirToTrack(track_dir));
 		return;
@@ -2490,6 +2491,10 @@ void FreeTrainTrackReservation(const Train *consist)
 	assert(consist->IsFrontEngine());
 
 	const Train *moving_front = consist->GetMovingFront();
+	if (HasLayeredTrainReservation(consist)) {
+		ReleaseLayeredTrainReservation(consist);
+		return;
+	}
 	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return;
 	TileIndex tile = moving_front->tile;
 	Trackdir td = moving_front->GetVehicleTrackdir();
@@ -2510,6 +2515,7 @@ void FreeTrainTrackReservation(const Train *consist)
 	CFollowTrackRail ft(consist, GetAllCompatibleRailTypes(consist->railtypes));
 	while (ft.Follow(tile, td)) {
 		tile = ft.new_tile;
+		if (HasLayeredReservation({tile})) break;
 		TrackdirBits bits = ft.new_td_bits & TrackBitsToTrackdirBits(GetReservedTrackbits(tile));
 		td = RemoveFirstTrackdir(bits);
 		assert(bits.None());
@@ -3263,9 +3269,11 @@ uint Train::Crash(bool flooded)
 
 		/* Remove the reserved path in front of the train if it is not stuck.
 		 * Also clear all reserved tracks the train is currently on. */
-		if (!this->flags.Test(VehicleRailFlag::Stuck)) FreeTrainTrackReservation(this);
+		if (HasLayeredTrainReservation(this) || !this->flags.Test(VehicleRailFlag::Stuck)) FreeTrainTrackReservation(this);
 		for (const Train *v = this; v != nullptr; v = v->Next()) {
-			ClearPathReservation(v, v->tile, v->GetVehicleTrackdir());
+			Trackdir direction = v->GetVehicleTrackdir();
+			if (IsValidTrackdir(direction) && GetLayeredReservationOwner(v->GetRailLocation(), TrackdirToTrack(direction)) == this->index) continue;
+			ClearPathReservation(v, v->tile, direction);
 			if (v->rail_layer == RailLayer::Surface && IsTileType(v->tile, TileType::TunnelBridge)) {
 				/* ClearPathReservation will not free the wormhole exit
 				 * if the train has just entered the wormhole. */
@@ -3422,6 +3430,8 @@ static bool CheckTrainCollision(Train *moving_front)
 /** Reserve experimental track for entry, including a reversing consist's own occupied track. */
 static bool ReserveMetroTrainEntry(const Train *consist, RailLocation location, Track track)
 {
+	if (!CanEnterLayeredReservedTrack(consist, location, track)) return false;
+	if (GetLayeredReservationOwner(location, track) == consist->index) return true;
 	if (TryReserveRailTrack(location, track, false)) return true;
 
 	return GetReservedTrackbits(location).Test(track) && HasVehicleOnTile(location.tile, [&](const Vehicle *vehicle) {
@@ -3512,8 +3522,26 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				if (v->IsMovingFront()) {
 					/* Currently the locomotive is active. Determine which one of the
 					 * available tracks to choose */
-					Track routed_track = Track::Invalid;
-					if (HasMetroRail() && bits.Count() > 1 && first->dest_tile != INVALID_TILE &&
+					Track routed_track = GetLayeredReservedTrack(first, new_rail, bits);
+					std::optional<bool> layered_signal;
+					if (HasMetroRail() && bits.Count() == 1) {
+						Trackdir next_dir = TrackEnterdirToTrackdir(FindFirstTrack(bits), enterdir);
+						if (IsRailOnewaySignalBlocking(new_rail, next_dir) && new_rail.layer == RailLayer::Underground) {
+							layered_signal = false;
+						} else {
+							layered_signal = TryReserveLayeredSignal(first, old_rail, v->GetVehicleTrackdir(), new_rail, next_dir);
+						}
+						if (layered_signal == true) {
+							routed_track = TrackdirToTrack(next_dir);
+							red_signals.Reset(routed_track);
+						}
+					}
+					if (layered_signal == false) {
+						first->cur_speed = 0;
+						first->subspeed = 0;
+						return false;
+					}
+					if (!IsValidTrack(routed_track) && HasMetroRail() && bits.Count() > 1 && first->dest_tile != INVALID_TILE &&
 							(metro_move || (!_settings_game.pf.reserve_paths && GetReservedTrackbits(new_rail).None()))) {
 						bool uses_metro = false;
 						Track next = YapfMetroChooseTrainTrack(first, old_rail, v->GetVehicleTrackdir(), uses_metro);
@@ -3527,6 +3555,11 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						chosen_track = ChooseTrainTrack(first, gp.new_tile, enterdir, bits, false, nullptr, true);
 					}
 					assert(chosen_track.Any(bits | GetReservedTrackbits(new_rail)));
+					if (!CanEnterLayeredReservedTrack(first, new_rail, FindFirstTrack(chosen_track))) {
+						first->cur_speed = 0;
+						first->subspeed = 0;
+						return false;
+					}
 
 					if (!underground && first->force_proceed != TFP_NONE && IsPlainRailTile(gp.new_tile) && HasSignals(gp.new_tile)) {
 						/* For each signal we find decrease the counter by one.
@@ -3592,7 +3625,8 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 							return false;
 						}
 						goto reverse_train_direction;
-					} else if (metro_move) {
+					} else if (metro_move || layered_signal == true ||
+							GetLayeredReservationOwner(new_rail, TrackBitsToTrack(chosen_track)) == first->index) {
 						if (!ReserveMetroTrainEntry(first, new_rail, TrackBitsToTrack(chosen_track))) {
 							first->cur_speed = 0;
 							first->subspeed = 0;
@@ -3646,9 +3680,8 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				if (!vets.Test(VehicleEnterTileState::EnteredWormhole)) {
 					Track track = FindFirstTrack(chosen_track);
 					Trackdir tdir = TrackDirectionToTrackdir(track, chosen_dir);
-					if (!underground && v->IsMovingFront() && HasPbsSignalOnTrackdir(gp.new_tile, tdir)) {
-						SetSignalStateByTrackdir(gp.new_tile, tdir, SignalState::Red);
-						MarkTileDirtyByTile(gp.new_tile);
+					if (v->IsMovingFront() && HasRailPathSignal(new_rail, tdir)) {
+						SetRailPathSignalGreen(new_rail, tdir, false);
 					}
 
 					/* Clear any track reservation when the last vehicle leaves the tile */
@@ -3732,8 +3765,14 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 		}
 
 		if (update_signals_crossing) {
+			if (v->IsMovingFront() && v->rail_layer == RailLayer::Underground) {
+				UpdateSignalsOnSegment(new_rail, ReverseDiagDir(enterdir), v->owner);
+			}
+			if (v->GetMovingNext() == nullptr && old_rail.layer == RailLayer::Underground) {
+				UpdateSignalsOnSegment(old_rail, enterdir, v->owner);
+			}
 			if (v->IsMovingFront() && v->rail_layer == RailLayer::Surface) {
-				if (TrainMovedChangeSignals(gp.new_tile, enterdir)) {
+				if (TrainMovedChangeSignals(gp.new_tile, enterdir) && !HasLayeredTrainReservation(first)) {
 					/* We are entering a block with PBS signals right now, but
 					 * not through a PBS signal. This means we don't have a
 					 * reservation right now. As a conventional signal will only
@@ -3824,18 +3863,25 @@ static void DeleteLastWagon(Train *v)
 	/* 'v' shouldn't be accessed after it has been deleted */
 	TrackBits trackbits = v->track;
 	RailLocation location = v->GetRailLocation();
+	Train *remaining_front = first == v ? nullptr : first;
 	TileIndex tile = v->tile;
 	Owner owner = v->owner;
 
 	delete v;
 	v = nullptr; // make sure nobody will try to read 'v' anymore
 
-	if (location.layer == RailLayer::Underground) {
+	if (location.layer == RailLayer::Underground || HasLayeredReservation(location)) {
 		Track track = TrackBitsToTrack(trackbits);
+		if (!IsValidTrack(track)) return;
 		if (!HasVehicleOnTile(tile, [&](const Vehicle *remaining) {
-			return IsTrain(remaining) && Train::From(remaining)->rail_layer == RailLayer::Underground &&
+			return IsTrain(remaining) && Train::From(remaining)->rail_layer == location.layer &&
 					Train::From(remaining)->track.Test(track);
-		})) UnreserveRailTrack(location, track);
+		})) {
+			if (remaining_front == nullptr || !ReleaseLayeredTrack(remaining_front, location, track)) UnreserveRailTrack(location, track);
+			Trackdir direction = TrackToTrackdir(track);
+			UpdateSignalsOnSegment(location, TrackdirToExitdir(direction), owner);
+			UpdateSignalsOnSegment(location, TrackdirToExitdir(ReverseTrackdir(direction)), owner);
+		}
 		return;
 	}
 
