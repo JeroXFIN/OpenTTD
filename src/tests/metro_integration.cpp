@@ -11,6 +11,7 @@
 #include "../cargotype.h"
 #include "../bridge_map.h"
 #include "../company_base.h"
+#include "../core/backup_type.hpp"
 #include "../company_func.h"
 #include "../depot_base.h"
 #include "../landscape.h"
@@ -27,6 +28,18 @@
 #include "../settings_type.h"
 #include "../signal_func.h"
 #include "../station_base.h"
+#include "../station_cmd.h"
+#include "../station_func.h"
+#include "../economy_func.h"
+#include "../fileio_type.h"
+#include "../language.h"
+#include "../viewport_kdtree.h"
+#include "../newgrf_house.h"
+#include "../newgrf_station.h"
+#include "../town.h"
+#include "../town_cmd.h"
+#include "../timer/timer.h"
+#include "../timer/timer_game_tick.h"
 #include "../train.h"
 #include "../train_cmd.h"
 #include "../tunnel_map.h"
@@ -39,6 +52,9 @@
 #include "../safeguards.h"
 
 extern bool TrainController(Train *v, Vehicle *nomove, bool reverse);
+extern void AfterLoadCompanyStats();
+extern void FinaliseCargoArray();
+extern TileIndex _cur_tileloop_tile;
 
 namespace {
 
@@ -871,4 +887,310 @@ TEST_CASE("Reversal crash and consist removal abandon unused layered reservation
 		CHECK(GetReservedTrackbits(entry).None());
 	}
 	CHECK_FALSE(IsRailSignalGreen(entry, Trackdir::X_SW));
+}
+
+namespace {
+
+void LoadStationTestLanguage()
+{
+	if (_current_language != nullptr) return;
+	static LanguageMetadata english;
+	english.file = "lang/english.lng";
+	if (!std::filesystem::exists(english.file)) english.file = "build/lang/english.lng";
+	auto file = FileHandle::Open(english.file.string(), "rb");
+	REQUIRE(file.has_value());
+	REQUIRE(fread(static_cast<LanguagePackHeader *>(&english), sizeof(LanguagePackHeader), 1, *file) == 1);
+	REQUIRE(ReadLanguagePack(&english));
+}
+
+struct PassengerFixture : MetroFixture {
+	Town *west_town;
+	Town *east_town;
+	CargoType passengers;
+
+	PassengerFixture()
+	{
+		_settings_game.vehicle.train_acceleration_model = AccelerationModel::Original;
+		_settings_game.vehicle.smoke_amount = 0;
+		_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+		_settings_game.difficulty.train_flip_reverse_allowed = TrainFlipReversingAllowed::All;
+		_settings_game.pf.reserve_paths = false;
+		_settings_game.pf.yapf.max_search_nodes = 10000;
+		_settings_game.station.station_spread = 12;
+		_settings_game.economy.place_houses = PlaceHouses::AllowedConstructed;
+		_settings_game.economy.town_cargogen_mode = TownCargoGenMode::Original;
+		_settings_game.economy.inflation = false;
+		_settings_game.economy.town_cargo_scale = 100;
+		_settings_game.economy.industry_cargo_scale = 100;
+		_settings_game.economy.cargo_aging_rate = 100;
+		SetupCargoForClimate(LandscapeType::Temperate);
+		FinaliseCargoArray();
+		LoadStationTestLanguage();
+		ResetHouses();
+		StationClass::Reset();
+		this->passengers = GetCargoTypeByLabel(CT_PASSENGERS);
+		/* The headless fixture has no NewGRF loading pass. Resolve the stock labels as that pass does. */
+		HouseSpec *house = HouseSpec::Get(0);
+		for (uint i = 0; i < lengthof(house->accepts_cargo_label); ++i) {
+			house->accepts_cargo[i] = GetCargoTypeByLabel(house->accepts_cargo_label[i]);
+		}
+
+		REQUIRE(Town::CanAllocateItem(2));
+		this->west_town = Town::Create(TileXY(13, ROW + 4));
+		this->west_town->name = "West";
+		this->east_town = Town::Create(TileXY(25, ROW + 4));
+		this->east_town->name = "East";
+		InitializeBuildingCounts();
+		RebuildTownKdtree();
+		RebuildStationKdtree();
+		RebuildViewportKdtree();
+		Company::Get(METRO_OWNER)->money = 1000000;
+	}
+
+	StationID BuildPlatform(uint x, uint8_t length)
+	{
+		TileIndex tile = TrackTile(x);
+		REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, tile, Axis::X, length).Succeeded());
+		const StationID station = GetRailStationAt(Underground(x));
+		REQUIRE(Station::IsValidID(station));
+		return station;
+	}
+
+	void PlaceHouse(TileIndex tile)
+	{
+		/* Use a stock single-tile house that both produces and accepts passengers. */
+		REQUIRE(Command<Commands::PlaceHouse>::Do(DoCommandFlag::Execute, tile, 0, true, false).Succeeded());
+	}
+};
+
+void InsertStationOrder(Train *train, VehicleOrderID index, StationID station)
+{
+	Order order;
+	order.MakeGoToStation(station);
+	order.SetNonStopType(OrderNonStopFlag::NonStop);
+	order.SetStopLocation(OrderStopLocation::Middle);
+	REQUIRE(Command<Commands::InsertOrder>::Do(DoCommandFlag::Execute, train->index, index, order).Succeeded());
+}
+
+} // namespace
+
+TEST_CASE("Scheduled underground trains carry town passengers for native revenue", "[metro]")
+{
+	PassengerFixture fixture;
+	const StationID a = fixture.BuildPlatform(15, 2);
+	const StationID b = fixture.BuildPlatform(22, 3);
+	for (uint x : {11, 12, 13, 14, 24, 25, 26, 27}) {
+		for (uint y : {ROW + 2, ROW + 3, ROW + 4}) fixture.PlaceHouse(TileXY(x, y));
+	}
+	CHECK(GetAcceptanceMask(Station::Get(a)).Test(fixture.passengers));
+	CHECK(GetAcceptanceMask(Station::Get(b)).Test(fixture.passengers));
+	BuildSurfaceSignal(TrackTile(9), SignalType::Path, Trackdir::X_SW);
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(19), Trackdir::X_SW, false).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(19), Trackdir::X_NE, false).Succeeded());
+	Train *train = AssembleConsist(TrackTile(3), DiagDirection::SW, 1);
+	REQUIRE(train->Last()->cargo_cap > 0);
+	InsertStationOrder(train, 0, a);
+	InsertStationOrder(train, 1, b);
+	REQUIRE(AtDepot(train, TrackTile(3)));
+	FinaliseCargoArray();
+	InitializeSortedCargoSpecs();
+	AutoRestoreBackup<Prices> prices(_price);
+	InitializeEconomy();
+	RecomputePrices();
+	AutoRestoreBackup<GameMode> mode(_game_mode, GameMode::Normal);
+	AutoRestoreBackup<TileIndex> tile_loop(_cur_tileloop_tile, TileIndex{1});
+	StartTrain(train);
+
+	const Company *company = Company::Get(METRO_OWNER);
+	const Money baseline_revenue = company->yearly_expenses[0][ExpensesType::TrainRevenue];
+	bool waiting_a = false, waiting_b = false, loaded = false, visited_a = false, visited_b = false;
+	bool reserved_platform = false, paid = false;
+	const auto start_date = TimerGameEconomy::date;
+	constexpr int tick_limit = Ticks::DAY_TICKS * 30 * 12;
+	for (int tick = 0; tick < tick_limit; ++tick) {
+		TimerManager<TimerGameEconomy>::Elapsed({});
+		TimerManager<TimerGameTick>::Elapsed(1);
+		RunTileLoop();
+		CallVehicleTicks();
+		CHECK_FALSE(train->vehstatus.Test(VehState::Crashed));
+		waiting_a |= Station::Get(a)->goods[fixture.passengers].AvailableCount() > 0;
+		waiting_b |= Station::Get(b)->goods[fixture.passengers].AvailableCount() > 0;
+		loaded |= train->Last()->cargo.StoredCount() > 0;
+		reserved_platform |= GetLayeredReservationOwner(Underground(15), Track::X) == train->index &&
+			GetLayeredReservationOwner(Underground(16), Track::X) == train->index;
+		if (train->current_order.IsType(OT_LOADING)) {
+			StationID current = train->last_station_visited;
+			CHECK(GetRailStationAt(train->GetMovingFront()->GetRailLocation()) == current);
+			CHECK((current == a || current == b));
+			visited_a |= current == a;
+			visited_b |= current == b;
+		}
+		paid = company->yearly_expenses[0][ExpensesType::TrainRevenue] < baseline_revenue;
+		if (waiting_a && waiting_b && loaded && visited_a && visited_b && paid) break;
+	}
+	const auto elapsed_days = TimerGameEconomy::date.base() - start_date.base();
+	const auto passengers_delivered = company->cur_economy.delivered_cargo[fixture.passengers];
+	const Money revenue = baseline_revenue - company->yearly_expenses[0][ExpensesType::TrainRevenue];
+	CAPTURE(train->GetMovingFront()->tile.base(), train->GetMovingFront()->rail_layer,
+			train->last_station_visited.base(), elapsed_days, passengers_delivered, revenue.base());
+	CHECK(waiting_a);
+	CHECK(waiting_b);
+	CHECK(loaded);
+	CHECK(visited_a);
+	CHECK(visited_b);
+	CHECK(paid);
+	CHECK(reserved_platform);
+	CHECK(passengers_delivered > 0);
+	CHECK(revenue > 0);
+	CHECK(elapsed_days > 0);
+	CHECK(elapsed_days <= 360);
+	CHECK(train->GetOrder(0)->GetDestination() == a);
+	CHECK(train->GetOrder(1)->GetDestination() == b);
+	CHECK(Station::Get(a)->goods[fixture.passengers].status.Test(GoodsEntry::State::Rating));
+	CHECK(Station::Get(b)->goods[fixture.passengers].status.Test(GoodsEntry::State::Rating));
+
+	REQUIRE(paid);
+	const size_t nearby_count = fixture.west_town->stations_near.size();
+	REQUIRE(fixture.west_town->stations_near.contains(Station::Get(a)));
+	for (int i = 0; i < 4000 && Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), true).Failed(); ++i) {
+		CallVehicleTicks();
+	}
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), true).Succeeded());
+	CHECK(fixture.west_town->stations_near.size() + 1 == nearby_count);
+	CHECK(train->GetOrder(0)->IsType(OT_DUMMY));
+	CHECK(train->GetOrder(1)->GetDestination() == b);
+	CHECK(GetAcceptanceMask(Station::Get(b)).Test(fixture.passengers));
+}
+
+TEST_CASE("Metro platform stopping follows the ordered layer and platform length", "[metro]")
+{
+	PassengerFixture fixture;
+	const StationID underground = fixture.BuildPlatform(22, 2);
+	REQUIRE(Command<Commands::BuildRailStation>::Do(DoCommandFlag::Execute, TrackTile(22), RAILTYPE_RAIL, Axis::X, 1, 3,
+		StationClassID{0}, 0, StationID::Invalid(), true).Succeeded());
+	const StationID surface = GetRailStationAt({TrackTile(22)});
+	REQUIRE(Station::IsValidID(surface));
+	CHECK(surface != underground);
+	CHECK(GetRailPlatformLength({TrackTile(22)}) == 3);
+	CHECK(GetRailPlatformLength(Underground(22)) == 2);
+
+	StationID order = underground;
+	TileIndex depot = TrackTile(3);
+	DiagDirection approach = DiagDirection::SW;
+	int wagons = 1;
+	SECTION("The upper train calls at the surface platform") {
+		depot = TrackTile(16);
+		order = surface;
+	}
+	SECTION("The shorter lower train calls at its underground platform") {}
+	SECTION("The longer lower train arrives through the east portal") {
+		wagons = 5;
+		for (uint x = 27; x <= 28; ++x) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
+		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(27), DiagDirection::NE).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(25), Trackdir::X_NE, false).Succeeded());
+		depot = TrackTile(29);
+		approach = DiagDirection::NE;
+	}
+	Train *train = AssembleConsist(depot, approach, wagons);
+	InsertStationOrder(train, 0, order);
+	StartTrain(train);
+	for (int i = 0; i < 6000 && !train->current_order.IsType(OT_LOADING); ++i) CallVehicleTicks();
+	REQUIRE(train->current_order.IsType(OT_LOADING));
+	CHECK(train->last_station_visited == order);
+	const Train *front = train->GetMovingFront();
+	CHECK(front->GetMovingDirection() == DiagDirToDir(approach));
+	CHECK(GetRailStationAt(front->GetRailLocation()) == order);
+	if (order == surface) {
+		CHECK(front->rail_layer == RailLayer::Surface);
+	} else {
+		CHECK(front->rail_layer == RailLayer::Underground);
+		CHECK(front->tile == TrackTile(wagons == 5 ? 22 : 23));
+		if (wagons == 5) {
+			CHECK(GetRailStationAt(train->GetMovingBack()->GetRailLocation()) == StationID::Invalid());
+			CHECK(GetLayeredReservationOwner(front->GetRailLocation(), Track::X) == train->index);
+		}
+	}
+	CHECK_FALSE(Station::Get(order == surface ? underground : surface)->had_vehicle_of_type.Test(StationVehicleType::Train));
+	if (order == underground) {
+		CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(22), true).Failed());
+	} else {
+		REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(22), true).Succeeded());
+		CHECK(GetRailStationAt({TrackTile(22)}) == surface);
+		CHECK(Station::Get(surface)->loading_vehicles.front() == train);
+	}
+}
+
+TEST_CASE("Projected catchment tracks new houses and station demolition", "[metro]")
+{
+	PassengerFixture fixture;
+	_settings_game.station.modified_catchment = GENERATE(false, true);
+	const auto start_tiles = Company::Get(METRO_OWNER)->infrastructure.station;
+	const auto quote = Command<Commands::BuildMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), Axis::X, 1);
+	REQUIRE(quote.Succeeded());
+	CHECK(Station::GetNumItems() == 0);
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles);
+	StationID id = fixture.BuildPlatform(15, 1);
+	Station *station = Station::Get(id);
+	CHECK(station->spread.Contains(TrackTile(15)));
+	CHECK(station->train_station.IsEmpty());
+	CHECK(station->TileIsInCatchment(TileXY(15, ROW + 4)));
+	CHECK_FALSE(station->TileIsInCatchment(TileXY(15, ROW + 5)));
+	CHECK_FALSE(fixture.west_town->stations_near.contains(station));
+	CHECK_FALSE(GetAcceptanceMask(station).Test(fixture.passengers));
+
+	fixture.PlaceHouse(TileXY(15, ROW + 5));
+	CHECK_FALSE(fixture.west_town->stations_near.contains(station));
+	const TileIndex inside = TileXY(15, ROW + 2);
+	fixture.PlaceHouse(inside);
+	CHECK(fixture.west_town->stations_near.contains(station));
+	CHECK(GetAcceptanceMask(station).Test(fixture.passengers));
+	ClearTownHouse(fixture.west_town, inside);
+	CHECK_FALSE(fixture.west_town->stations_near.contains(station));
+	for (uint x : {13, 14, 15, 16}) fixture.PlaceHouse(TileXY(x, ROW + 4));
+	CHECK(fixture.west_town->stations_near.contains(station));
+	CHECK(GetAcceptanceMask(station).Test(fixture.passengers));
+	for (uint x : {13, 14, 15, 16}) ClearTownHouse(fixture.west_town, TileXY(x, ROW + 4));
+	CHECK_FALSE(fixture.west_town->stations_near.contains(station));
+	CHECK_FALSE(GetAcceptanceMask(station).Test(fixture.passengers));
+
+	Train *train = AssembleConsist(TrackTile(3), DiagDirection::SW, 0);
+	InsertStationOrder(train, 0, id);
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), true).Succeeded());
+	CHECK(train->GetOrder(0)->IsType(OT_DUMMY));
+	CHECK_FALSE(Station::IsValidID(id));
+	CHECK(GetRailStationAt(Underground(15)) == StationID::Invalid());
+	CHECK(GetMetroTrackBits(Underground(15)) == Track::X);
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles);
+}
+
+TEST_CASE("Metro platform ownership and station infrastructure survive company transfer", "[metro]")
+{
+	PassengerFixture fixture;
+	StationID id = fixture.BuildPlatform(15, 2);
+	const TileIndex fresh = TileXY(32, ROW + 8);
+	const TileIndex fresh_end = TileXY(32, ROW + 9);
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, fresh, Axis::Y, 2).Succeeded());
+	RailLocation fresh_rail{fresh_end, RailLayer::Underground};
+	CHECK(GetRailPlatformLength(fresh_rail) == 2);
+	CHECK(GetMetroTrackBits(fresh_rail) == Track::Y);
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, fresh_end, false).Succeeded());
+	CHECK_FALSE(HasMetroTrack(fresh));
+	CHECK_FALSE(HasMetroTrack(fresh_end));
+
+	AfterLoadCompanyStats(); // The fixture lays the surface approach directly on the map.
+	const auto rail_units = Company::Get(METRO_OWNER)->infrastructure.rail[RAILTYPE_RAIL];
+	REQUIRE(Company::CanAllocateItem());
+	Company *buyer = Company::Create();
+	ChangeOwnershipOfCompanyItems(METRO_OWNER, buyer->index);
+	CHECK(Station::Get(id)->owner == buyer->index);
+	CHECK(GetMetroRailOwner(Underground(15)) == buyer->index);
+	CHECK(buyer->infrastructure.station == 2);
+	CHECK(buyer->infrastructure.rail[RAILTYPE_RAIL] == rail_units);
+	CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), false).Failed());
+
+	ChangeOwnershipOfCompanyItems(buyer->index, INVALID_OWNER);
+	CHECK_FALSE(Station::IsValidID(id));
+	CHECK(GetRailStationAt(Underground(15)) == StationID::Invalid());
+	CHECK(buyer->infrastructure.station == 0);
+	CHECK(buyer->infrastructure.rail[RAILTYPE_RAIL] == 0);
 }

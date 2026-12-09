@@ -2250,11 +2250,15 @@ void Vehicle::DeleteUnreachedImplicitOrders()
 
 /**
  * Prepare everything to begin the loading when arriving at a station.
- * @pre IsTileType(this->tile, TileType::Station) || this->type == VehicleType::Ship.
+ * @pre The vehicle is at the last visited station. Ships may load from a docking tile.
  */
 void Vehicle::BeginLoading()
 {
-	assert(IsTileType(this->GetMovingFront()->tile, TileType::Station) || this->type == VehicleType::Ship);
+	if (this->type == VehicleType::Train) {
+		assert(GetRailStationAt(Train::From(this->GetMovingFront())->GetRailLocation()) == this->last_station_visited);
+	} else {
+		assert(IsTileType(this->GetMovingFront()->tile, TileType::Station) || this->type == VehicleType::Ship);
+	}
 
 	TimerGameTick::Ticks travel_time = TimerGameTick::counter - this->last_loading_tick;
 	if (this->current_order.IsType(OT_GOTO_STATION) &&
