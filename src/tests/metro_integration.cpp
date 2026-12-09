@@ -9,19 +9,30 @@
 #include "../stdafx.h"
 #include "../3rdparty/catch2/catch.hpp"
 #include "../cargotype.h"
+#include "../bridge_map.h"
 #include "../company_base.h"
 #include "../company_func.h"
 #include "../depot_base.h"
 #include "../landscape.h"
+#include "../landscape_cmd.h"
 #include "../command_func.h"
 #include "../metro_cmd.h"
+#include "../order_cmd.h"
 #include "../pathfinder/yapf/yapf.h"
 #include "../pbs.h"
+#include "../rail_cmd.h"
+#include "../road.h"
+#include "../road_func.h"
+#include "../road_map.h"
 #include "../settings_type.h"
+#include "../station_base.h"
 #include "../train.h"
 #include "../train_cmd.h"
 #include "../tunnel_map.h"
 #include "../vehicle_func.h"
+#include "../vehicle_cmd.h"
+#include "../water.h"
+#include "../water_map.h"
 #include "mock_environment.h"
 
 #include "../safeguards.h"
@@ -77,29 +88,36 @@ struct MetroFixture {
 	}
 };
 
-Train *BuildConsist(bool shortened = false)
+Train *AssembleConsist(TileIndex depot, DiagDirection direction, int wagons, bool shortened = false)
 {
 	SetupCargoForClimate(LandscapeType::Temperate);
-	Engine *engine = Engine::CreateAtIndex(EngineID{0}, VehicleType::Train, 0);
-	Engine *wagon = Engine::CreateAtIndex(EngineID{27}, VehicleType::Train, 27);
+	Engine *engine = Engine::GetIfValid(EngineID{0});
+	if (engine == nullptr) engine = Engine::CreateAtIndex(EngineID{0}, VehicleType::Train, 0);
+	Engine *wagon = Engine::GetIfValid(EngineID{27});
+	if (wagon == nullptr) wagon = Engine::CreateAtIndex(EngineID{27}, VehicleType::Train, 27);
 	engine->info.cargo_type = GetCargoTypeByLabel(CT_PASSENGERS);
 	wagon->info.cargo_type = engine->info.cargo_type;
 	if (shortened) wagon->VehInfo<RailVehicleInfo>().shorten_factor = 3;
-	TileIndex depot = TileXY(3, ROW + 1);
-	REQUIRE(Depot::CanAllocateItem());
-	MakeRailDepot(depot, METRO_OWNER, Depot::Create(depot)->index, DiagDirection::SW, RAILTYPE_RAIL);
+	if (!IsRailDepotTile(depot)) {
+		REQUIRE(Depot::CanAllocateItem());
+		MakeRailDepot(depot, METRO_OWNER, Depot::Create(depot)->index, direction, RAILTYPE_RAIL);
+	}
 
 	Vehicle *front = nullptr;
 	REQUIRE(Train::CanAllocateItem());
 	REQUIRE(CmdBuildRailVehicle(DoCommandFlag::Execute, depot, engine, &front).Succeeded());
-	for (int i = 0; i < 2; ++i) {
+	for (int i = 0; i < wagons; ++i) {
 		Vehicle *part = nullptr;
 		REQUIRE(Train::CanAllocateItem());
 		REQUIRE(CmdBuildRailVehicle(DoCommandFlag::Execute, depot, wagon, &part).Succeeded());
 		REQUIRE(CmdMoveRailVehicle(DoCommandFlag::Execute, part->index, Train::From(front)->Last()->index, false).Succeeded());
 	}
-	auto *train = Train::From(front);
+	return Train::From(front);
+}
 
+Train *BuildConsist(bool shortened = false)
+{
+	auto *train = AssembleConsist(TileXY(3, ROW + 1), DiagDirection::SW, 2, shortened);
 	/* Begin on ordinary surface rail with native spacing, clear of depot operations. */
 	int x = 9 * TILE_SIZE;
 	int count = 0;
@@ -262,6 +280,349 @@ TEST_CASE("A legacy rail tunnel keeps its travel time with metro track present",
 	_settings_game.pf.path_backoff_interval = 255;
 	bool used_wormhole = false;
 	for (int step = 0; step < 7 * static_cast<int>(TILE_SIZE); ++step) {
+		REQUIRE(TrainController(train, nullptr, false));
+		used_wormhole |= train->track == Track::Wormhole;
+	}
+	CHECK(used_wormhole);
+	CHECK(train->tile == TrackTile(16));
+	CHECK(train->x_pos == 16 * static_cast<int>(TILE_SIZE));
+	CHECK(train->GetMovingDirection() == Direction::SW);
+	CHECK(AllPartsOn(train, RailLayer::Surface));
+}
+
+namespace {
+
+Track FindCurve(DiagDirection enter, DiagDirection exit)
+{
+	for (Trackdir direction : DiagdirReachesTrackdirs(enter)) {
+		if (TrackdirToExitdir(direction) == exit) return TrackdirToTrack(direction);
+	}
+	FAIL("No track geometry for this corner");
+	return Track::Invalid;
+}
+
+struct DepotRouteFixture : MetroFixture {
+	const TileIndex west = TrackTile(3);
+	const TileIndex east = TileXY(35, ROW + 2);
+	const TileIndex entry_curve = TileXY(18, ROW);
+	const TileIndex far_head = TileXY(30, ROW + 2);
+	const Track branch = FindCurve(DiagDirection::SW, DiagDirection::SE);
+
+	DepotRouteFixture()
+	{
+		_settings_game.vehicle.train_acceleration_model = AccelerationModel::Original;
+		_settings_game.difficulty.train_flip_reverse_allowed = TrainFlipReversingAllowed::All;
+		_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+		_settings_game.vehicle.smoke_amount = 0;
+		_settings_game.pf.reserve_paths = false;
+		_settings_game.pf.forbid_90_deg = false;
+		_settings_game.pf.yapf.max_search_nodes = 10000;
+
+		auto underground = [](TileIndex tile, Track track) {
+			REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, tile, track).Succeeded());
+		};
+		underground(this->entry_curve, this->branch);
+		underground(TileXY(18, ROW + 1), Track::Y);
+		underground(TileXY(18, ROW + 2), FindCurve(DiagDirection::SE, DiagDirection::SW));
+		for (uint x = 19; x <= 28; ++x) underground(TileXY(x, ROW + 2), Track::X);
+		for (uint x = 30; x < 35; ++x) MakeRailNormal(TileXY(x, ROW + 2), METRO_OWNER, Track::X, RAILTYPE_RAIL);
+
+		REQUIRE(Depot::CanAllocateItem());
+		MakeRailDepot(this->east, METRO_OWNER, Depot::Create(this->east)->index, DiagDirection::NE, RAILTYPE_RAIL);
+		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, this->far_head, DiagDirection::NE).Succeeded());
+	}
+
+	void InsertDepotOrder(Train *train, VehicleOrderID index, TileIndex tile)
+	{
+		Order order;
+		order.MakeGoToDepot(GetDepotIndex(tile), OrderDepotTypeFlag::PartOfOrders);
+		REQUIRE(Command<Commands::InsertOrder>::Do(DoCommandFlag::Execute, train->index, index, order).Succeeded());
+	}
+};
+
+bool AtDepot(const Train *train, TileIndex depot)
+{
+	for (const Train *part = train; part != nullptr; part = part->Next()) {
+		if (!part->IsInDepot() || part->tile != depot) return false;
+	}
+	return true;
+}
+
+void CheckMovingParts(const Train *train)
+{
+	for (const Train *part = train->GetMovingFront(); part != nullptr; part = part->GetMovingNext()) {
+		REQUIRE_FALSE(part->vehstatus.Test(VehState::Crashed));
+		if (part->IsInDepot()) continue;
+		REQUIRE(part->tile == TileVirtXY(part->x_pos, part->y_pos));
+		REQUIRE(GetMetroTrackStatus(part->GetRailLocation()).trackdirs.Test(part->GetVehicleTrackdir()));
+		REQUIRE(part->z_pos == GetMetroRailZ(part->GetRailLocation(), part->x_pos, part->y_pos));
+		const Train *next = part->GetMovingNext();
+		if (next != nullptr && !next->IsInDepot()) {
+			const int dx = std::abs(part->x_pos - next->x_pos);
+			const int dy = std::abs(part->y_pos - next->y_pos);
+			REQUIRE(std::max(dx, dy) <= part->CalcNextVehicleOffset() + 1);
+			REQUIRE(dx + dy > 0);
+		}
+	}
+}
+
+} // namespace
+
+TEST_CASE("Native depot orders drive ten metro traversals through a curved junction", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	fixture.InsertDepotOrder(train, 1, fixture.west);
+	REQUIRE(Command<Commands::StartStopVehicle>::Do(DoCommandFlag::Execute, train->index, false).Succeeded());
+
+	int arrivals = 0;
+	bool saw_curve = false;
+	bool saw_underground = false;
+	bool departed = false;
+	TileIndex current_depot = fixture.west;
+	TileIndex destination = fixture.east;
+	for (int ticks = 0; ticks < 20000 && arrivals < 10; ++ticks) {
+		CAPTURE(ticks, arrivals, train->tile.base(), train->dest_tile.base());
+		std::array<std::tuple<bool, int, int>, 4> previous;
+		size_t part_index = 0;
+		for (const Train *part = train; part != nullptr; part = part->Next()) {
+			previous.at(part_index++) = {part->IsInDepot(), part->x_pos, part->y_pos};
+		}
+		CallVehicleTicks();
+		CheckMovingParts(train);
+		REQUIRE_FALSE(train->flags.Test(VehicleRailFlag::Reversed));
+		part_index = 0;
+		for (const Train *part = train; part != nullptr; part = part->Next()) {
+			const auto [inside_depot, x, y] = previous.at(part_index++);
+			if (!inside_depot && !part->IsInDepot()) {
+				REQUIRE(std::max(std::abs(part->x_pos - x), std::abs(part->y_pos - y)) < static_cast<int>(TILE_SIZE));
+			}
+		}
+		if (!departed && !AtDepot(train, current_depot)) {
+			train->date_of_last_service = TimerGameEconomy::Date{TimerGameEconomy::date.base() - 1};
+			departed = true;
+		}
+		saw_underground |= AllPartsOn(train, RailLayer::Underground);
+		const Train *front = train->GetMovingFront();
+		if (front->GetRailLocation() == RailLocation{fixture.entry_curve, RailLayer::Underground}) {
+			REQUIRE(front->track == fixture.branch);
+			saw_curve = true;
+		}
+		if (AtDepot(train, destination)) {
+			REQUIRE(saw_curve);
+			REQUIRE(saw_underground);
+			CHECK(train->date_of_last_service == TimerGameEconomy::date);
+			++arrivals;
+			saw_curve = false;
+			saw_underground = false;
+			departed = false;
+			std::swap(current_depot, destination);
+		}
+	}
+	CHECK(arrivals == 10);
+}
+
+TEST_CASE("Layered YAPF invalidates warm portal edges after construction and demolition", "[metro]")
+{
+	DepotRouteFixture fixture;
+	RailLocation origin{fixture.entry_curve, RailLayer::Underground};
+	Trackdir td = TrackEnterdirToTrackdir(fixture.branch, DiagDirection::SW);
+	bool found = false;
+	auto route = [&](bool use_cache = true) {
+		YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, origin, td, {fixture.east}, found, use_cache);
+		return found;
+	};
+	CHECK(route());
+	CHECK(route());
+	CHECK(route(false));
+	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(DoCommandFlag::Execute, fixture.far_head).Succeeded());
+	CHECK_FALSE(route());
+	CHECK_FALSE(route(false));
+	REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, fixture.far_head, DiagDirection::NE).Succeeded());
+	CHECK(route());
+	CHECK(route());
+	CHECK(route(false));
+}
+
+TEST_CASE("Metro routing matches an existing surface station even when its anchor is off the platform", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 0);
+	TileIndex anchor = TileXY(34, ROW + 3);
+	TileIndex platform = TileXY(34, ROW + 2);
+	REQUIRE(Station::CanAllocateItem());
+	Station *station = Station::Create(anchor);
+	station->owner = METRO_OWNER;
+	station->facilities.Set(StationFacility::Train);
+	station->train_station = {platform, 1, 1};
+	MakeRailStation(platform, METRO_OWNER, station->index, Axis::X, 0, RAILTYPE_RAIL);
+
+	train->current_order.MakeGoToStation(station->index);
+	train->dest_tile = anchor;
+	bool uses_metro = false;
+	CHECK(YapfMetroChooseTrainTrack(train, Underground(17), Trackdir::X_SW, uses_metro) == fixture.branch);
+	CHECK(uses_metro);
+}
+
+TEST_CASE("Trains reverse on metro portals and curves and return to a surface depot", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	REQUIRE(Command<Commands::StartStopVehicle>::Do(DoCommandFlag::Execute, train->index, false).Succeeded());
+
+	bool on_curve = false;
+	SECTION("Reverse while spanning layers") {}
+	SECTION("Reverse while on a curve") { on_curve = true; }
+
+	bool found = false;
+	for (int i = 0; i < 4000; ++i) {
+		CallVehicleTicks();
+		const Train *front = train->GetMovingFront();
+		const Train *back = train->GetMovingBack();
+		if (on_curve ? front->GetRailLocation() == RailLocation{fixture.entry_curve, RailLayer::Underground} :
+				front->rail_layer == RailLayer::Underground && back->rail_layer == RailLayer::Surface) {
+			found = true;
+			break;
+		}
+	}
+	REQUIRE(found);
+	const auto first_location = train->GetMovingFront()->GetRailLocation();
+	const auto last_location = train->GetMovingBack()->GetRailLocation();
+	REQUIRE(Command<Commands::ReverseTrainDirection>::Do(DoCommandFlag::Execute, train->index, false).Succeeded());
+	CHECK(train->GetMovingFront()->GetRailLocation() == last_location);
+	CHECK(train->GetMovingBack()->GetRailLocation() == first_location);
+
+	ClosestDepot depot = train->FindClosestDepot();
+	REQUIRE(depot.found);
+	CHECK(depot.location == fixture.west);
+	CHECK_FALSE(depot.reverse);
+	/* Cancel the scheduled depot visit, then issue the native nearest-depot command. */
+	REQUIRE(Command<Commands::SendVehicleToDepot>::Do(DoCommandFlag::Execute, train->index, DepotCommandFlag::Service, VehicleListIdentifier{}).Succeeded());
+	REQUIRE(Command<Commands::SendVehicleToDepot>::Do(DoCommandFlag::Execute, train->index, DepotCommandFlags{}, VehicleListIdentifier{}).Succeeded());
+	CHECK(train->dest_tile == fixture.west);
+	for (int i = 0; i < 4000 && !AtDepot(train, fixture.west); ++i) {
+		CallVehicleTicks();
+		CheckMovingParts(train);
+	}
+	CHECK(AtDepot(train, fixture.west));
+	CHECK(train->vehstatus.Test(VehState::Stopped));
+	for (const Train *part = train; part->Next() != nullptr; part = part->Next()) CHECK(part->index < part->Next()->index);
+}
+
+namespace {
+
+void PlaceMovingEngine(Train *engine, RailLocation location, int offset = 0)
+{
+	engine->tile = location.tile;
+	engine->rail_layer = location.layer;
+	engine->x_pos = TileX(location.tile) * TILE_SIZE + offset;
+	engine->y_pos = TileY(location.tile) * TILE_SIZE + TILE_SIZE / 2;
+	engine->z_pos = GetMetroRailZ(location, engine->x_pos, engine->y_pos);
+	engine->track = Track::X;
+	engine->direction = Direction::SW;
+	engine->cur_speed = 32;
+	engine->vehstatus.Reset({VehState::Stopped, VehState::Hidden});
+	engine->UpdatePosition();
+}
+
+} // namespace
+
+TEST_CASE("Send to depot reverses an underground train when only its rear has a route", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(21), 4);
+	ClosestDepot depot = train->FindClosestDepot();
+	REQUIRE(depot.found);
+	CHECK(depot.location == fixture.west);
+	CHECK(depot.reverse);
+
+	REQUIRE(Command<Commands::SendVehicleToDepot>::Do(DoCommandFlag::Execute, train->index, DepotCommandFlags{}, VehicleListIdentifier{}).Succeeded());
+	CHECK(train->dest_tile == fixture.west);
+	CHECK(train->GetMovingFront()->GetMovingDirection() == Direction::NE);
+	for (int i = 0; i < 4000 && !AtDepot(train, fixture.west); ++i) {
+		CallVehicleTicks();
+		CheckMovingParts(train);
+	}
+	CHECK(AtDepot(train, fixture.west));
+	CHECK(train->vehstatus.Test(VehState::Stopped));
+}
+
+TEST_CASE("Moving trains on different layers keep independent collision and crossing state", "[metro]")
+{
+	DepotRouteFixture fixture;
+	ResetRoadTypes();
+	TileIndex tile = TrackTile(21);
+	MakeRoadCrossing(tile, METRO_OWNER, INVALID_OWNER, METRO_OWNER, Axis::Y, RAILTYPE_RAIL, ROADTYPE_ROAD, INVALID_ROADTYPE, TownID::Invalid());
+	Train *lower = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	Train *upper = AssembleConsist(TileXY(8, 7), DiagDirection::SW, 0);
+	PlaceMovingEngine(lower, Underground(21), 4);
+	PlaceMovingEngine(upper, {tile}, 4);
+	UpdateLevelCrossing(tile);
+	CHECK(IsCrossingBarred(tile));
+	const int start = lower->x_pos;
+	bool same_xy = false;
+	for (int i = 0; i < 12; i++) {
+		CallVehicleTicks();
+		CHECK_FALSE(lower->vehstatus.Test(VehState::Crashed));
+		CHECK_FALSE(upper->vehstatus.Test(VehState::Crashed));
+		same_xy |= lower->x_pos == upper->x_pos && lower->y_pos == upper->y_pos;
+	}
+	CHECK(same_xy);
+	CHECK(lower->x_pos > start);
+	CHECK(upper->x_pos > start);
+
+	PlaceMovingEngine(upper, {TrackTile(24)}, 4);
+	PlaceMovingEngine(lower, Underground(21), 5);
+	UpdateLevelCrossing(tile);
+	CHECK_FALSE(IsCrossingBarred(tile));
+	CHECK_FALSE(TrainOnCrossing(tile));
+
+	/* Move the collision control onto the same actual rail. */
+	PlaceMovingEngine(upper, Underground(21), 6);
+	for (int i = 0; i < 8 && !lower->vehstatus.Test(VehState::Crashed); i++) CallVehicleTicks();
+	CHECK(lower->vehstatus.Test(VehState::Crashed));
+	CHECK(upper->vehstatus.Test(VehState::Crashed));
+}
+
+TEST_CASE("Surface editing and a real flood leave an enclosed train intact", "[metro]")
+{
+	DepotRouteFixture fixture;
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	TileIndex tile = TrackTile(21);
+	PlaceMovingEngine(train, Underground(21), 4);
+	Company::Get(METRO_OWNER)->clear_limit = 10u << 16;
+	Company::Get(METRO_OWNER)->infrastructure.rail[RAILTYPE_RAIL]++;
+	REQUIRE(Command<Commands::BuildRail>::Do(DoCommandFlag::Execute, tile, RAILTYPE_RAIL, Track::Y, false).Succeeded());
+	CHECK(GetTrackBits(tile).Test(Track::Y));
+	REQUIRE(Command<Commands::RemoveRail>::Do(DoCommandFlag::Execute, tile, Track::Y).Succeeded());
+	REQUIRE(Command<Commands::RemoveRail>::Do(DoCommandFlag::Execute, tile, Track::X).Succeeded());
+	REQUIRE(IsTileType(tile, TileType::Clear));
+	const TileIndex water = TileXY(21, ROW + 1);
+	MakeSea(water);
+	TileLoop_Water(water);
+	CHECK(IsWaterTile(tile));
+	CHECK_FALSE(train->vehstatus.Test(VehState::Crashed));
+	CHECK(train->GetRailLocation() == Underground(21));
+	CHECK(GetMetroTrackBits(train->GetRailLocation()).Test(Track::X));
+}
+
+TEST_CASE("A legacy rail bridge keeps the same travel time with metro track present", "[metro]")
+{
+	MetroFixture fixture;
+	ResetMetroRail();
+	MakeRailBridgeRamp(TrackTile(10), METRO_OWNER, 0, DiagDirection::SW, RAILTYPE_RAIL);
+	MakeRailBridgeRamp(TrackTile(15), METRO_OWNER, 0, DiagDirection::NE, RAILTYPE_RAIL);
+	for (uint x = 11; x < 15; ++x) SetBridgeMiddle(TrackTile(x), Axis::X);
+	SECTION("Without metro rail") {}
+	SECTION("With metro rail below the bridge") {
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), Track::X).Succeeded());
+	}
+	Train *train = BuildConsist();
+	bool used_wormhole = false;
+	for (uint step = 0; step < 7 * TILE_SIZE; step++) {
 		REQUIRE(TrainController(train, nullptr, false));
 		used_wormhole |= train->track == Track::Wormhole;
 	}
