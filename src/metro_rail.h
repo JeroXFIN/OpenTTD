@@ -48,9 +48,11 @@ bool MetroRailMaySlope(RailLocation location);
 TrackBits GetMetroTrackReservation(TileIndex tile);
 void SetMetroTrackReservation(TileIndex tile, TrackBits reservation);
 
-/** Set up the proof-of-concept fixtures without touching the surface map. */
-bool AddMetroTrack(TileIndex tile, TrackBits tracks, Owner owner, RailType railtype = RAILTYPE_RAIL);
-bool AddMetroPortal(TileIndex surface_tile, DiagDirection towards_metro);
+/** Whether the surface tile is part of a protected portal footprint. */
+bool IsMetroPortalFootprint(TileIndex tile);
+size_t CountMetroTrackCells();
+void ChangeMetroOwner(Owner old_owner, Owner new_owner);
+void CountCompanyMetroInfrastructure();
 void ResetMetroRail();
 
 #endif /* METRO_RAIL_H */

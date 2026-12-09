@@ -8,6 +8,7 @@
 /** @file water_cmd.cpp Handling of water tiles. */
 
 #include "stdafx.h"
+#include "train.h"
 #include "bridge.h"
 #include "landscape.h"
 #include "tilearea_spiral.h"
@@ -1097,6 +1098,7 @@ static void FloodVehicle(Vehicle *v)
  */
 static void FloodVehicleProc(Vehicle *v, int z)
 {
+	if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) return;
 	if (v->vehstatus.Test(VehState::Crashed)) return;
 
 	switch (v->type) {
@@ -1209,6 +1211,7 @@ FloodingBehaviour GetFloodingBehaviour(TileIndex tile)
 static void DoFloodTile(TileIndex target)
 {
 	assert(!IsTileType(target, TileType::Water));
+	if (IsMetroPortalFootprint(target)) return;
 
 	bool flooded = false; // Will be set to true if something is changed.
 

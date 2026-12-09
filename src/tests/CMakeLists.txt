@@ -6,8 +6,9 @@ add_test_files(
     history_func.cpp
     landscape_partial_pixel_z.cpp
     math_func.cpp
-    metro_projection.cpp
+    metro_construction.cpp
     metro_integration.cpp
+    metro_projection.cpp
     mock_environment.h
     mock_fontcache.h
     mock_spritecache.cpp

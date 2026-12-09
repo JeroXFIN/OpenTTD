@@ -8,6 +8,7 @@
 /** @file tree_cmd.cpp Handling of tree tiles. */
 
 #include "stdafx.h"
+#include "metro_rail.h"
 #include "bridge_map.h"
 #include "clear_map.h"
 #include "landscape.h"
@@ -60,6 +61,7 @@ static const uint16_t EDITOR_TREE_DIV = 5;                   ///< Game editor tr
  */
 static bool CanPlantTreesOnTile(TileIndex tile, bool allow_desert)
 {
+	if (IsMetroPortalFootprint(tile)) return false;
 	switch (GetTileType(tile)) {
 		case TileType::Water:
 			/* Consistency with normal rocky tiles, coast with rocks is not eligible for trees. */
@@ -527,6 +529,10 @@ CommandCost CmdPlantTree(DoCommandFlags flags, TileIndex tile, TileIndex start_t
 	int limit = (c == nullptr ? INT32_MAX : GB(c->tree_limit, 16, 16));
 
 	for (TileIndex current_tile : CreateOrthoDiagonalArea(tile, start_tile, diagonal)) {
+		if (IsMetroPortalFootprint(current_tile)) {
+			msg = STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST;
+			continue;
+		}
 		TileType tile_type = GetTileType(current_tile);
 		switch (tile_type) {
 			case TileType::Trees:

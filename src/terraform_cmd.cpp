@@ -8,6 +8,7 @@
 /** @file terraform_cmd.cpp Commands related to terraforming. */
 
 #include "stdafx.h"
+#include "metro_rail.h"
 #include "command_func.h"
 #include "tilearea_type.h"
 #include "tunnel_map.h"
@@ -213,6 +214,7 @@ std::tuple<CommandCost, Money, TileIndex> CmdTerraformLand(DoCommandFlags flags,
 			/* TileType::Void tiles can be terraformed but as tunnels and bridges
 			 * cannot go under / over these tiles they don't need checking. */
 			if (IsTileType(t, TileType::Void)) continue;
+			if (IsMetroPortalFootprint(t)) return {CommandCost(STR_ERROR_EXCAVATION_WOULD_DAMAGE), 0, t};
 
 			/* Find new heights of tile corners */
 			int z_N = TerraformGetHeightOfTile(&ts, t + TileDiffXY(0, 0));

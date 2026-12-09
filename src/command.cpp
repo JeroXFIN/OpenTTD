@@ -34,6 +34,7 @@
 #include "league_cmd.h"
 #include "landscape_cmd.h"
 #include "misc_cmd.h"
+#include "metro_cmd.h"
 #include "news_cmd.h"
 #include "object_cmd.h"
 #include "order_cmd.h"

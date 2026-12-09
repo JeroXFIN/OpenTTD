@@ -13,6 +13,8 @@
 #include "../company_func.h"
 #include "../depot_base.h"
 #include "../landscape.h"
+#include "../command_func.h"
+#include "../metro_cmd.h"
 #include "../pathfinder/yapf/yapf.h"
 #include "../pbs.h"
 #include "../settings_type.h"
@@ -42,21 +44,28 @@ RailLocation Underground(uint x)
 }
 
 struct MetroFixture {
-	MetroFixture()
+	explicit MetroFixture(bool raised_portal = false)
 	{
 		MockEnvironment::Instance();
 		ResetMetroRail();
 		Map::Allocate(64, 64);
 		InitializeLandscape();
+		if (raised_portal) {
+			for (uint y = ROW - 1; y <= ROW + 2; y++) {
+				for (uint x = 2; x <= 28; x++) SetTileHeight(TileXY(x, y), 1);
+			}
+		}
 		ResetRailTypes();
 		_settings_game.vehicle.max_train_length = 7;
 		_settings_game.pf.path_backoff_interval = 255;
 		REQUIRE(Company::CanAllocateItem());
-		_current_company = Company::Create()->index;
+		Company *company = Company::Create();
+		company->avail_railtypes = RailTypes{RAILTYPE_RAIL};
+		_current_company = company->index;
 		for (uint x = 3; x <= 12; x++) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
 		for (uint x = 16; x <= 25; x++) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
-		REQUIRE(AddMetroPortal(TrackTile(12), DiagDirection::SW));
-		for (uint x = 14; x <= 25; x++) REQUIRE(AddMetroTrack(TrackTile(x), Track::X, METRO_OWNER));
+		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12), DiagDirection::SW).Succeeded());
+		for (uint x = raised_portal ? 15 : 14; x <= 25; x++) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), Track::X).Succeeded());
 	}
 
 	~MetroFixture()
@@ -99,6 +108,7 @@ Train *BuildConsist(bool shortened = false)
 		part->y_pos = ROW * TILE_SIZE + 8;
 		part->tile = TileVirtXY(part->x_pos, part->y_pos);
 		part->track = Track::X;
+		part->z_pos = GetSlopePixelZ(part->x_pos, part->y_pos, true);
 		part->vehstatus.Reset({VehState::Hidden, VehState::Stopped});
 		part->UpdatePosition();
 		x -= part->CalcNextVehicleOffset();
@@ -149,7 +159,7 @@ TEST_CASE("Metro routes and reservations distinguish shared map coordinates", "[
 	for (DiagDirection dir : {DiagDirection::NE, DiagDirection::SE, DiagDirection::SW, DiagDirection::NW}) {
 		RailLocation head{TileXY(portal_x, 30)};
 		MakeRailNormal(head.tile, METRO_OWNER, DiagDirToDiagTrack(dir), RAILTYPE_RAIL);
-		REQUIRE(AddMetroPortal(head.tile, dir));
+		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, head.tile, dir).Succeeded());
 		RailLocation foot = MetroStep(head, dir);
 		CHECK(foot.tile == TileAddByDiagDir(head.tile, dir));
 		CHECK(foot.layer == RailLayer::Underground);
@@ -157,7 +167,7 @@ TEST_CASE("Metro routes and reservations distinguish shared map coordinates", "[
 		portal_x += 5;
 	}
 	CHECK(MetroStep({TileXY(0, 30)}, DiagDirection::NE).tile == INVALID_TILE);
-	CHECK_FALSE(AddMetroPortal(TrackTile(12), DiagDirection::NE));
+	CHECK_FALSE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12), DiagDirection::NE).Succeeded());
 
 	bool found = false;
 	YapfMetroChooseTrack(METRO_OWNER, railtypes, surface, Trackdir::X_SW, {TrackTile(22)}, found);
@@ -182,19 +192,21 @@ TEST_CASE("Metro routes and reservations distinguish shared map coordinates", "[
 
 TEST_CASE("A three-part train traverses and reverses through a graded metro portal", "[metro]")
 {
-	MetroFixture fixture;
 	_settings_game.vehicle.train_acceleration_model = AccelerationModel::Original;
 	_settings_game.pf.path_backoff_interval = 255;
 	_settings_game.difficulty.train_flip_reverse_allowed = TrainFlipReversingAllowed::All;
 
 	bool reverse_on_ramp = false;
 	bool shortened = false;
+	bool raised_portal = false;
 	SECTION("Reverse with the locomotive underground and wagons on the surface") { reverse_on_ramp = true; }
 	SECTION("Reverse a mixed-length consist on the ramp") {
 		reverse_on_ramp = true;
 		shortened = true;
 	}
 	SECTION("Reverse the complete consist underground") {}
+	SECTION("Use a two-tile grade from level-one terrain") { raised_portal = true; }
+	MetroFixture fixture(raised_portal);
 	Train *train = BuildConsist(shortened);
 	if (shortened) REQUIRE(train->gcache.cached_veh_length != train->Last()->gcache.cached_veh_length);
 
@@ -208,6 +220,13 @@ TEST_CASE("A three-part train traverses and reverses through a graded metro port
 			if (!reverse_on_ramp) {
 				CHECK(EnsureNoVehicleOnGround(train->tile).Succeeded());
 				CHECK(EnsureNoTrainOnTrackBits(train->tile, Track::X).Succeeded());
+				Money balance = Company::Get(_current_company)->money;
+				UnreserveRailTrack(train->GetRailLocation(), Track::X);
+				CHECK(Command<Commands::RemoveMetroTrack>::Do(DoCommandFlag::Execute, train->tile, Track::X).Failed());
+				CHECK(Company::Get(_current_company)->money == balance);
+				REQUIRE(TryReserveRailTrack(train->GetRailLocation(), Track::X));
+			} else {
+				CHECK(Command<Commands::RemoveMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12)).Failed());
 			}
 			reached_target = true;
 			break;
@@ -237,7 +256,7 @@ TEST_CASE("A legacy rail tunnel keeps its travel time with metro track present",
 	MakeRailTunnel(TrackTile(15), METRO_OWNER, DiagDirection::NE, RAILTYPE_RAIL);
 	SECTION("Without metro track") {}
 	SECTION("With independent metro track under the tunnel") {
-		REQUIRE(AddMetroTrack(TrackTile(11), Track::X, METRO_OWNER));
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), Track::X).Succeeded());
 	}
 	Train *train = BuildConsist();
 	_settings_game.pf.path_backoff_interval = 255;

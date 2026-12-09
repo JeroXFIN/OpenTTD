@@ -266,6 +266,7 @@ add_files(
     map.cpp
     map_func.h
     map_type.h
+    metro_cmd.h
     metro_rail.cpp
     metro_rail.h
     misc.cpp

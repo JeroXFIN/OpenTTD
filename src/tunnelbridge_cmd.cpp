@@ -11,6 +11,7 @@
  */
 
 #include "stdafx.h"
+#include "metro_rail.h"
 #include "bridge.h"
 #include "viewport_func.h"
 #include "command_func.h"
@@ -290,6 +291,7 @@ static Money TunnelBridgeClearCost(TileIndex tile, Price base_price)
 
 static CommandCost CheckBuildAbove(TileIndex tile, DoCommandFlags flags, Axis axis, int height)
 {
+	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	if (_tile_type_procs[GetTileType(tile)]->check_build_above_proc != nullptr) {
 		return _tile_type_procs[GetTileType(tile)]->check_build_above_proc(tile, flags, axis, height);
 	}
@@ -707,6 +709,7 @@ CommandCost CmdBuildTunnel(DoCommandFlags flags, TileIndex start_tile, Transport
 	for (;;) {
 		end_tile += delta;
 		if (!IsValidTile(end_tile)) return CommandCost(STR_ERROR_TUNNEL_THROUGH_MAP_BORDER);
+		if (IsMetroPortalFootprint(end_tile)) return CommandCost(STR_ERROR_ANOTHER_TUNNEL_IN_THE_WAY);
 		std::tie(end_tileh, end_z) = GetTileSlopeZ(end_tile);
 
 		if (start_z == end_z) break;

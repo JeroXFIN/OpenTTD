@@ -10,11 +10,22 @@
 #include "stdafx.h"
 #include "metro_rail.h"
 #include "bridge_map.h"
+#include "command_func.h"
+#include "company_base.h"
+#include "company_func.h"
+#include "company_gui.h"
 #include "landscape.h"
+#include "metro_cmd.h"
+#include "network/network.h"
 #include "pathfinder/yapf/yapf_cache.h"
+#include "pbs.h"
 #include "rail_map.h"
 #include "tile_cmd.h"
+#include "train.h"
 #include "tunnel_map.h"
+#include "vehicle_func.h"
+
+#include "table/strings.h"
 
 #include "safeguards.h"
 
@@ -34,6 +45,7 @@ struct MetroPortal {
 	TileIndex surface;
 	TileIndex underground;
 	DiagDirection towards_metro;
+	uint8_t ramp_length;
 };
 
 std::map<TileIndex, MetroCell> _metro_cells;
@@ -66,6 +78,39 @@ bool IsMetroCoordinate(TileIndex tile)
 bool IsDryMetroCoordinate(TileIndex tile)
 {
 	return IsMetroCoordinate(tile) && !IsWaterTile(tile) && !HasTileWaterGround(tile);
+}
+
+/** Use the same accounting for track combinations as ordinary rail. */
+int InfrastructureUnits(TrackBits tracks)
+{
+	int count = tracks.Count();
+	return TracksOverlap(tracks) ? count * count : count;
+}
+
+void AdjustInfrastructure(Owner owner, int change)
+{
+	auto &rail = Company::Get(owner)->infrastructure.rail[RAILTYPE_RAIL];
+	assert(change >= 0 || rail >= static_cast<uint>(-change));
+	if (change < 0) {
+		rail -= -change;
+	} else {
+		rail += change;
+	}
+	DirtyCompanyInfrastructureWindows(owner);
+}
+
+bool IsOccupiedOrReserved(RailLocation location)
+{
+	if (GetReservedTrackbits(location).Any()) return true;
+	if (location.layer == RailLayer::Surface) return EnsureNoVehicleOnGround(location.tile).Failed();
+	return HasVehicleOnTile(location.tile, [](const Vehicle *vehicle) {
+		return vehicle->type == VehicleType::Train && Train::From(vehicle)->rail_layer == RailLayer::Underground;
+	});
+}
+
+bool CanBuildMetro()
+{
+	return !_networking && Company::IsValidID(_current_company) && ValParamRailType(RAILTYPE_RAIL);
 }
 
 } // namespace
@@ -177,56 +222,172 @@ void SetMetroTrackReservation(TileIndex tile, TrackBits reservation)
 	cell->reservation = reservation;
 }
 
-bool AddMetroTrack(TileIndex tile, TrackBits tracks, Owner owner, RailType railtype)
+bool IsMetroPortalFootprint(TileIndex tile)
 {
-	if (!IsDryMetroCoordinate(tile) || tracks.None() || (tracks & TRACK_BIT_ALL) != tracks || owner >= Owner::End() || railtype != RAILTYPE_RAIL) return false;
-
-	if (MetroCell *cell = FindMetroCell(tile); cell != nullptr) {
-		if (cell->downhill != DiagDirection::Invalid || cell->owner != owner || cell->railtype != railtype || (cell->tracks & tracks) == tracks) return false;
-		cell->tracks |= tracks;
-	} else {
-		_metro_cells.emplace(tile, MetroCell{tracks, owner, railtype, {}});
-	}
-	YapfNotifyTrackLayoutChange(tile, Track::Invalid);
-	return true;
+	if (_metro_portals.empty()) return false;
+	if (_metro_portals.contains(tile)) return true;
+	const MetroCell *cell = FindMetroCell(tile);
+	return cell != nullptr && cell->downhill != DiagDirection::Invalid;
 }
 
-bool AddMetroPortal(TileIndex surface_tile, DiagDirection towards_metro)
+size_t CountMetroTrackCells()
 {
-	if (!IsMetroCoordinate(surface_tile) || !IsValidDiagDirection(towards_metro) || _metro_portals.contains(surface_tile)) return false;
-	if (!IsPlainRailTile(surface_tile) || IsBridgeAbove(surface_tile) || HasTileWaterGround(surface_tile)) return false;
-	TrackBits tracks = DiagDirToDiagTrack(towards_metro);
-	if (GetTrackBits(surface_tile) != tracks || GetRailType(surface_tile) != RAILTYPE_RAIL) return false;
+	return _metro_cells.size();
+}
 
-	int surface_height;
-	if (!IsTileFlat(surface_tile, &surface_height) || surface_height > 1) return false;
-	Owner owner = GetTileOwner(surface_tile);
-	if (owner >= Owner::End()) return false;
+CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track)
+{
+	if (!CanBuildMetro() || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (!IsDryMetroCoordinate(tile)) return CommandCost(STR_ERROR_CAN_T_BUILD_ON_WATER);
+	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 
-	const size_t ramp_length = surface_height + 1;
-	std::array<TileIndex, 2> ramp_tiles;
-	TileIndex tile = surface_tile;
-	for (TileIndex &ramp_tile : std::span{ramp_tiles}.first(ramp_length)) {
-		tile = AddTileIndexDiffCWrap(tile, TileIndexDiffCByDiagDir(towards_metro));
-		if (!IsDryMetroCoordinate(tile) || IsBridgeAbove(tile) || IsTunnelTile(tile)) return false;
-		if (const MetroCell *cell = FindMetroCell(tile); cell != nullptr) {
-			if (cell->tracks != tracks || cell->owner != owner || cell->railtype != RAILTYPE_RAIL || cell->downhill != DiagDirection::Invalid || cell->reservation.Any()) return false;
+	const MetroCell *cell = FindMetroCell(tile);
+	TrackBits tracks{};
+	if (cell != nullptr) {
+		CommandCost ownership = CheckOwnership(cell->owner);
+		if (ownership.Failed()) return ownership;
+		tracks = cell->tracks;
+		if (tracks.Test(track)) return CommandCost(STR_ERROR_ALREADY_BUILT);
+		if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+	}
+
+	if (flags.Test(DoCommandFlag::Execute)) {
+		_metro_cells.try_emplace(tile, MetroCell{tracks, _current_company, RAILTYPE_RAIL, {}}).first->second.tracks.Set(track);
+		AdjustInfrastructure(_current_company, InfrastructureUnits(tracks | track) - InfrastructureUnits(tracks));
+		YapfNotifyTrackLayoutChange(tile, track);
+	}
+	return {ExpensesType::Construction, RailBuildCost(RAILTYPE_RAIL) + _price[Price::BuildTunnel]};
+}
+
+CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track track)
+{
+	if (_networking || !Company::IsValidID(_current_company) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	const MetroCell *cell = FindMetroCell(tile);
+	if (cell == nullptr || !cell->tracks.Test(track)) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
+	CommandCost ownership = CheckOwnership(cell->owner);
+	if (ownership.Failed()) return ownership;
+	if (cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+
+	if (flags.Test(DoCommandFlag::Execute)) {
+		TrackBits remaining = cell->tracks;
+		remaining.Reset(track);
+		AdjustInfrastructure(cell->owner, InfrastructureUnits(remaining) - InfrastructureUnits(cell->tracks));
+		if (remaining.None()) {
+			_metro_cells.erase(tile);
+		} else {
+			_metro_cells.at(tile).tracks = remaining;
 		}
-		ramp_tile = tile;
+		YapfNotifyTrackLayoutChange(tile, track);
+	}
+	return {ExpensesType::Construction, RailClearCost(RAILTYPE_RAIL) + _price[Price::ClearTunnel]};
+}
+
+CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction)
+{
+	if (!CanBuildMetro() || !IsMetroCoordinate(tile) || !IsValidDiagDirection(direction)) return CMD_ERROR;
+	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	Track track = DiagDirToDiagTrack(direction);
+	if (!IsDryMetroCoordinate(tile) || !IsPlainRailTile(tile) || HasSignals(tile) || GetTrackBits(tile) != track ||
+			GetRailType(tile) != RAILTYPE_RAIL || IsBridgeAbove(tile)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+	CommandCost ownership = CheckTileOwnership(tile);
+	if (ownership.Failed()) return ownership;
+
+	int height;
+	if (!IsTileFlat(tile, &height) || height > 1 || IsTunnelInWay(tile, height)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+	if (IsOccupiedOrReserved({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+
+	/* The head is existing surface rail. The ramp owns one or two clear surface tiles
+	 * and the corresponding underground cells for the lifetime of the portal. */
+	const uint8_t ramp_length = height + 1;
+	std::array<TileIndex, 2> ramp_tiles;
+	auto ramp = std::span{ramp_tiles}.first(ramp_length);
+	TileIndex cursor = tile;
+	for (TileIndex &ramp_tile : ramp) {
+		cursor = AddTileIndexDiffCWrap(cursor, TileIndexDiffCByDiagDir(direction));
+		int ramp_height;
+		if (!IsDryMetroCoordinate(cursor) || !IsTileType(cursor, TileType::Clear) ||
+				!IsTileFlat(cursor, &ramp_height) || ramp_height != height || IsBridgeAbove(cursor) ||
+				HasMetroTrack(cursor)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+		for (int z = 0; z <= height; z++) {
+			if (IsTunnelInWay(cursor, z)) return CommandCost(STR_ERROR_ANOTHER_TUNNEL_IN_THE_WAY);
+		}
+		if (IsOccupiedOrReserved({cursor})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+		ramp_tile = cursor;
 	}
 
-	/* Commit both halves only after validating the entire grade. */
-	int z = surface_height * static_cast<int>(TILE_HEIGHT);
-	for (TileIndex ramp_tile : std::span{ramp_tiles}.first(ramp_length)) {
-		MetroCell &cell = _metro_cells.try_emplace(ramp_tile, MetroCell{tracks, owner, RAILTYPE_RAIL, {}}).first->second;
-		cell.downhill = towards_metro;
-		cell.high_z = z;
-		z -= TILE_HEIGHT;
+	if (flags.Test(DoCommandFlag::Execute)) {
+		int z = height * static_cast<int>(TILE_HEIGHT);
+		for (TileIndex ramp_tile : ramp) {
+			_metro_cells.emplace(ramp_tile, MetroCell{track, _current_company, RAILTYPE_RAIL, {}, direction, z});
+			z -= static_cast<int>(TILE_HEIGHT);
+		}
+		_metro_cells.at(ramp.front()).surface_portal = tile;
+		_metro_portals.emplace(tile, MetroPortal{tile, ramp.front(), direction, ramp_length});
+		AdjustInfrastructure(_current_company, ramp_length);
+		YapfNotifyTrackLayoutChange(tile, track);
 	}
-	_metro_cells.at(ramp_tiles.front()).surface_portal = surface_tile;
-	_metro_portals.emplace(surface_tile, MetroPortal{surface_tile, ramp_tiles.front(), towards_metro});
-	YapfNotifyTrackLayoutChange(surface_tile, DiagDirToDiagTrack(towards_metro));
-	return true;
+	return {ExpensesType::Construction, (_price[Price::BuildTunnel] + RailBuildCost(RAILTYPE_RAIL)) * ramp_length + _price[Price::BuildTunnel]};
+}
+
+CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile)
+{
+	if (_networking || !Company::IsValidID(_current_company) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	auto it = _metro_portals.find(tile);
+	if (it == _metro_portals.end()) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
+	const MetroPortal portal = it->second;
+	Owner owner = _metro_cells.at(portal.underground).owner;
+	CommandCost ownership = CheckOwnership(owner);
+	if (ownership.Failed()) return ownership;
+
+	if (IsOccupiedOrReserved({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+	auto step = TileIndexDiffCByDiagDir(portal.towards_metro);
+	TileIndex cursor = portal.underground;
+	for (uint8_t i = 0; i < portal.ramp_length; i++, cursor = AddTileIndexDiffCWrap(cursor, step)) {
+		if (IsOccupiedOrReserved({cursor, RailLayer::Underground}) || IsOccupiedOrReserved({cursor})) {
+			return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+		}
+	}
+
+	if (flags.Test(DoCommandFlag::Execute)) {
+		cursor = portal.underground;
+		for (uint8_t i = 0; i < portal.ramp_length; i++, cursor = AddTileIndexDiffCWrap(cursor, step)) _metro_cells.erase(cursor);
+		_metro_portals.erase(it);
+		AdjustInfrastructure(owner, -portal.ramp_length);
+		YapfNotifyTrackLayoutChange(tile, DiagDirToDiagTrack(portal.towards_metro));
+	}
+	return {ExpensesType::Construction, _price[Price::ClearTunnel] * (portal.ramp_length + 1)};
+}
+
+void ChangeMetroOwner(Owner old_owner, Owner new_owner)
+{
+	int units = 0;
+	for (auto &[tile, cell] : _metro_cells) {
+		if (cell.owner != old_owner) continue;
+		units += InfrastructureUnits(cell.tracks);
+		if (new_owner != INVALID_OWNER) cell.owner = new_owner;
+	}
+	if (units == 0) return;
+
+	if (new_owner == INVALID_OWNER) {
+		std::erase_if(_metro_portals, [&](const auto &entry) {
+			return _metro_cells.at(entry.second.underground).owner == old_owner;
+		});
+		std::erase_if(_metro_cells, [&](const auto &entry) { return entry.second.owner == old_owner; });
+	} else {
+		AdjustInfrastructure(new_owner, units);
+	}
+	AdjustInfrastructure(old_owner, -units);
+	YapfNotifyTrackLayoutChange(INVALID_TILE, Track::Invalid);
+}
+
+void CountCompanyMetroInfrastructure()
+{
+	for (const auto &[tile, cell] : _metro_cells) {
+		if (Company *company = Company::GetIfValid(cell.owner); company != nullptr) {
+			company->infrastructure.rail[cell.railtype] += InfrastructureUnits(cell.tracks);
+		}
+	}
 }
 
 void ResetMetroRail()

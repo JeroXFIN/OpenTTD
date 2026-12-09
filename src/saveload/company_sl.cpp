@@ -8,6 +8,7 @@
 /** @file company_sl.cpp Code handling saving and loading of company data. */
 
 #include "../stdafx.h"
+#include "../metro_rail.h"
 
 #include "saveload.h"
 #include "saveload_error.hpp"
@@ -129,6 +130,7 @@ void AfterLoadCompanyStats()
 {
 	/* Reset infrastructure statistics to zero. */
 	for (Company *c : Company::Iterate()) c->infrastructure = {};
+	CountCompanyMetroInfrastructure();
 
 	/* Collect airport count. */
 	for (const Station *st : Station::Iterate()) {
