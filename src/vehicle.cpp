@@ -2435,10 +2435,10 @@ void Vehicle::LeaveStation()
 
 	if (this->type == VehicleType::Train && !this->vehstatus.Test(VehState::Crashed)) {
 		/* Trigger station animation (trains only) */
-		TileIndex tile = this->GetMovingFront()->tile;
-		if (IsTileType(tile, TileType::Station)) {
-			TriggerStationRandomisation(st, tile, StationRandomTrigger::VehicleDeparts);
-			TriggerStationAnimation(st, tile, StationAnimationTrigger::VehicleDeparts);
+		RailLocation location = Train::From(this->GetMovingFront())->GetRailLocation();
+		if (location.layer == RailLayer::Surface && GetRailStationAt(location) == st->index) {
+			TriggerStationRandomisation(st, location.tile, StationRandomTrigger::VehicleDeparts);
+			TriggerStationAnimation(st, location.tile, StationAnimationTrigger::VehicleDeparts);
 		}
 
 		Train::From(this)->flags.Set(VehicleRailFlag::LeavingStation);

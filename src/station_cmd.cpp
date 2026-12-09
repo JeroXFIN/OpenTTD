@@ -61,6 +61,8 @@
 #include "linkgraph/linkgraph_base.h"
 #include "linkgraph/refresh.h"
 #include "station_cmd.h"
+#include "metro_cmd.h"
+#include "network/network.h"
 #include "waypoint_cmd.h"
 #include "landscape_cmd.h"
 #include "rail_cmd.h"
@@ -437,7 +439,7 @@ static Station *GetClosestDeletedStation(TileIndex tile)
 TileArea Station::GetTileArea(StationType type) const
 {
 	switch (type) {
-		case StationType::Rail: return this->train_station;
+		case StationType::Rail: return this->metro_platform.IsEmpty() ? TileArea{this->train_station} : this->metro_platform;
 		case StationType::Airport: return this->airport;
 		case StationType::Truck: return this->truck_station;
 		case StationType::Bus: return this->bus_station;
@@ -719,6 +721,7 @@ static CommandCost BuildStationPart(Station **st, DoCommandFlags flags, bool reu
 			return CommandCost(CMD_ERROR);
 		}
 
+		if (!(*st)->metro_platform.IsEmpty()) return CMD_ERROR;
 		CommandCost ret = CheckStationSpread((*st)->spread, area);
 		if (ret.Failed()) return ret;
 	} else {
@@ -798,6 +801,85 @@ void Station::AfterStationTileSetChange(bool adding, StationType type)
 		this->RecomputeCatchment();
 	}
 
+}
+
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length)
+{
+	if (_networking || !Company::IsValidID(_current_company) || !IsValidTile(tile) ||
+			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
+	const uint width = axis == Axis::X ? length : 1;
+	const uint height = axis == Axis::Y ? length : 1;
+	if (TileX(tile) + width >= Map::SizeX() || TileY(tile) + height >= Map::SizeY()) return CMD_ERROR;
+
+	const TileArea area(tile, width, height);
+	CommandCost authority = CheckIfAuthorityAllowsNewStation(tile, flags);
+	if (authority.Failed()) return authority;
+	CommandCost spread = CheckStationSpread({}, area);
+	if (spread.Failed()) return spread;
+
+	Track track = AxisToTrack(axis);
+	CommandCost cost(ExpensesType::Construction, _price[Price::BuildStationRailLength] * length);
+	for (TileIndex part : area) {
+		CommandCost check = CheckMetroPlatformTile(part, track);
+		if (check.Failed()) return check;
+		cost.AddCost(check.GetCost());
+		cost.AddCost(_price[Price::BuildStationRail]);
+	}
+
+	Station *station = nullptr;
+	CommandCost station_cost = BuildStationPart(&station, flags, false, area, StationNaming::Rail);
+	if (station_cost.Failed()) return station_cost;
+	if (!flags.Test(DoCommandFlag::Execute)) return cost;
+
+	for (TileIndex part : area) {
+		if (!HasMetroTrack(part)) {
+			[[maybe_unused]] CommandCost rail = Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, part, track);
+			assert(rail.Succeeded());
+		}
+		SetMetroPlatformTile(part, station->index);
+	}
+	station->AddFacility(StationFacility::Train, area.tile);
+	station->metro_platform = area;
+	station->spread.Add(area);
+	Company::Get(station->owner)->infrastructure.station += length;
+	station->AfterStationTileSetChange(true, StationType::Rail);
+	return cost;
+}
+
+CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail)
+{
+	if (_networking || !Company::IsValidID(_current_company)) return CMD_ERROR;
+	Station *station = Station::GetIfValid(GetRailStationAt({tile, RailLayer::Underground}));
+	if (station == nullptr || station->metro_platform.IsEmpty()) return CMD_ERROR;
+	if (station->owner != _current_company) return CheckOwnership(station->owner);
+
+	const TileArea area = station->metro_platform;
+	const Track track = FindFirstTrack(GetMetroTrackBits({tile, RailLayer::Underground}));
+	CommandCost cost(ExpensesType::Construction);
+	for (TileIndex part : area) {
+		RailLocation location{part, RailLayer::Underground};
+		if (GetReservedTrackbits(location).Any() || HasVehicleOnTile(part, [](const Vehicle *vehicle) {
+			return vehicle->type == VehicleType::Train && Train::From(vehicle)->rail_layer == RailLayer::Underground;
+		})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+		cost.AddCost(_price[Price::ClearStationRail]);
+		if (!keep_rail) cost.AddCost(RailClearCost(RAILTYPE_RAIL) + _price[Price::ClearTunnel]);
+	}
+	if (!flags.Test(DoCommandFlag::Execute)) return cost;
+
+	for (TileIndex part : area) {
+		SetMetroPlatformTile(part, StationID::Invalid());
+		if (!keep_rail) {
+			[[maybe_unused]] CommandCost rail = Command<Commands::RemoveMetroTrack>::Do(DoCommandFlag::Execute, part, track);
+			assert(rail.Succeeded());
+		}
+	}
+	Company::Get(station->owner)->infrastructure.station -= area.w * area.h;
+	station->metro_platform = {};
+	station->spread = {};
+	station->facilities.Reset(StationFacility::Train);
+	station->AfterStationTileSetChange(false, StationType::Rail);
+	delete station;
+	return cost;
 }
 
 CommandCost ClearTile_Station(TileIndex tile, DoCommandFlags flags);
@@ -3834,39 +3916,7 @@ static bool ClickTile_Station(TileIndex tile)
 static VehicleEnterTileStates VehicleEnterTile_Station(Vehicle *v, TileIndex tile, int x, int y)
 {
 	if (v->type == VehicleType::Train) {
-		StationID station_id = GetStationIndex(tile);
-		if (!IsRailStation(tile) || !v->IsMovingFront()) return {};
-		Vehicle *consist = v->First();
-		if (!consist->current_order.ShouldStopAtStation(consist, station_id)) return {};
-
-		int station_ahead;
-		int station_length;
-		int stop = GetTrainStopLocation(station_id, tile, Train::From(v), &station_ahead, &station_length);
-
-		/* Stop whenever that amount of station ahead + the distance from the
-		 * begin of the platform to the stop location is longer than the length
-		 * of the platform. Station ahead 'includes' the current tile where the
-		 * vehicle is on, so we need to subtract that. */
-		if (stop + station_ahead - (int)TILE_SIZE >= station_length) return {};
-
-		DiagDirection dir = DirToDiagDir(v->GetMovingDirection());
-
-		x &= 0xF;
-		y &= 0xF;
-
-		if (DiagDirToAxis(dir) != Axis::X) std::swap(x, y);
-		if (y == TILE_SIZE / 2) {
-			if (dir != DiagDirection::SE && dir != DiagDirection::SW) x = TILE_SIZE - 1 - x;
-			stop &= TILE_SIZE - 1;
-
-			if (x == stop) {
-				return VehicleEnterTileState::EnteredStation; // enter station
-			} else if (x < stop) {
-				v->vehstatus.Set(VehState::TrainSlowing);
-				uint16_t spd = std::max(0, (stop - x) * 20 - 15);
-				if (spd < v->cur_speed) v->cur_speed = spd;
-			}
-		}
+		if (TrainShouldStopOnPlatform(Train::From(v), {tile}, x, y)) return VehicleEnterTileState::EnteredStation;
 	} else if (v->type == VehicleType::Road) {
 		RoadVehicle *rv = RoadVehicle::From(v);
 		if (rv->state < RVSB_IN_ROAD_STOP && !IsReversingRoadTrackdir(static_cast<Trackdir>(rv->state)) && rv->frame == 0) {

@@ -22,11 +22,17 @@ CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile);
 CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction, bool one_way);
 CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction);
 
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length);
+CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail);
+
 DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlag::Offline, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrack, CmdRemoveMetroTrack, CommandFlag::Offline, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroPortal, CmdBuildMetroPortal, CommandFlag::Offline, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroPortal, CmdRemoveMetroPortal, CommandFlag::Offline, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroSignal, CmdBuildMetroSignal, CommandFlag::Offline, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroSignal, CmdRemoveMetroSignal, CommandFlag::Offline, CommandType::LandscapeConstruction)
+
+DEF_CMD_TRAIT(Commands::BuildMetroStation, CmdBuildMetroStation, CommandFlag::Offline, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroStation, CmdRemoveMetroStation, CommandFlag::Offline, CommandType::LandscapeConstruction)
 
 #endif /* METRO_CMD_H */

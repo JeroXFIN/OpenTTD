@@ -65,7 +65,9 @@ void CheckTrainsLengths();
 void FreeTrainTrackReservation(const Train *v);
 bool TryPathReserve(Train *v, bool mark_as_stuck = false, bool first_tile_okay = false);
 
-int GetTrainStopLocation(StationID station_id, TileIndex tile, const Train *moving_front, int *station_ahead, int *station_length);
+int GetTrainPlatformStopOffset(StationID station_id, int platform_length, const Train *consist);
+bool TrainShouldStopOnPlatform(Train *front, RailLocation location, int x, int y);
+int GetTrainStopLocation(StationID station_id, RailLocation location, const Train *moving_front, int *station_ahead, int *station_length);
 
 void GetTrainSpriteSize(EngineID engine, uint &width, uint &height, int &xoffs, int &yoffs, EngineImageType image_type);
 

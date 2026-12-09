@@ -262,27 +262,13 @@ void Train::ConsistChanged(ConsistChangeFlags allowed_changes)
 	}
 }
 
-/**
- * Get the stop location of (the center) of the front vehicle of a train at
- * a platform of a station.
- * @param station_id     the ID of the station where we're stopping
- * @param tile           the tile where the vehicle currently is
- * @param moving_front the moving front of the train to get the stop location of
- * @param station_ahead  'return' the amount of 1/16th tiles in front of the train
- * @param station_length 'return' the station length in 1/16th tiles
- * @return the location, calculated from the begin of the station to stop at.
- */
-int GetTrainStopLocation(StationID station_id, TileIndex tile, const Train *moving_front, int *station_ahead, int *station_length)
+/** Return the front vehicle centre's stop position measured from the platform entrance. */
+int GetTrainPlatformStopOffset(StationID station_id, int platform_length, const Train *consist)
 {
-	const Train *consist = moving_front->First();
-	const Station *st = Station::Get(station_id);
-	*station_ahead  = st->GetPlatformLength(tile, DirToDiagDir(moving_front->GetMovingDirection())) * TILE_SIZE;
-	*station_length = st->GetPlatformLength(tile) * TILE_SIZE;
-
 	/* Default to the middle of the station for stations stops that are not in
 	 * the order list like intermediate stations when non-stop is disabled */
 	OrderStopLocation osl = OrderStopLocation::Middle;
-	if (consist->gcache.cached_total_length >= *station_length) {
+	if (consist->gcache.cached_total_length >= platform_length) {
 		/* The train is longer than the station, make it stop at the far end of the platform */
 		osl = OrderStopLocation::FarEnd;
 	} else if (consist->current_order.IsType(OT_GOTO_STATION) && consist->current_order.GetDestination() == station_id) {
@@ -299,11 +285,11 @@ int GetTrainStopLocation(StationID station_id, TileIndex tile, const Train *movi
 			break;
 
 		case OrderStopLocation::Middle:
-			stop = *station_length - (*station_length - consist->gcache.cached_total_length) / 2;
+			stop = platform_length - (platform_length - consist->gcache.cached_total_length) / 2;
 			break;
 
 		case OrderStopLocation::FarEnd:
-			stop = *station_length;
+			stop = platform_length;
 			break;
 	}
 
@@ -313,6 +299,49 @@ int GetTrainStopLocation(StationID station_id, TileIndex tile, const Train *movi
 	return stop - (consist->gcache.cached_veh_length + rounding) / 2;
 }
 
+/**
+ * Get the stop location of (the center) of the front vehicle of a train at
+ * a platform of a station.
+ * @param station_id     the ID of the station where we're stopping
+ * @param location       the rail location where the vehicle currently is
+ * @param moving_front the moving front of the train to get the stop location of
+ * @param station_ahead  'return' the amount of 1/16th tiles in front of the train
+ * @param station_length 'return' the station length in 1/16th tiles
+ * @return the location, calculated from the begin of the station to stop at.
+ */
+int GetTrainStopLocation(StationID station_id, RailLocation location, const Train *moving_front, int *station_ahead, int *station_length)
+{
+	*station_ahead = GetRailPlatformLength(location, DirToDiagDir(moving_front->GetMovingDirection())) * TILE_SIZE;
+	*station_length = GetRailPlatformLength(location) * TILE_SIZE;
+	return GetTrainPlatformStopOffset(station_id, *station_length, moving_front->First());
+}
+
+/** Test the stock stop position using the track geometry of the actual platform. */
+bool TrainShouldStopOnPlatform(Train *front, RailLocation location, int x, int y)
+{
+	if (!front->IsMovingFront()) return false;
+	const StationID station = GetRailStationAt(location);
+	if (station == StationID::Invalid() || !front->First()->current_order.ShouldStopAtStation(front->First(), station)) return false;
+
+	int ahead, length;
+	int stop = GetTrainStopLocation(station, location, front, &ahead, &length);
+	if (stop + ahead - static_cast<int>(TILE_SIZE) >= length) return false;
+
+	DiagDirection direction = DirToDiagDir(front->GetMovingDirection());
+	x &= TILE_SIZE - 1;
+	y &= TILE_SIZE - 1;
+	if (DiagDirToAxis(direction) != Axis::X) std::swap(x, y);
+	if (y != TILE_SIZE / 2) return false;
+	if (direction != DiagDirection::SE && direction != DiagDirection::SW) x = TILE_SIZE - 1 - x;
+	stop &= TILE_SIZE - 1;
+	if (x == stop) return true;
+
+	if (x < stop) {
+		front->vehstatus.Set(VehState::TrainSlowing);
+		front->cur_speed = std::min<uint16_t>(front->cur_speed, std::max(0, (stop - x) * 20 - 15));
+	}
+	return false;
+}
 
 /**
  * Computes train speed limit caused by curves
@@ -400,12 +429,12 @@ int Train::GetCurrentMaxSpeed() const
 			this->gcache.cached_max_track_speed :
 			this->tcache.cached_max_curve_speed;
 
-	if (_settings_game.vehicle.train_acceleration_model == AccelerationModel::Realistic && IsRailStationTile(moving_front->tile)) {
-		StationID sid = GetStationIndex(moving_front->tile);
-		if (this->current_order.ShouldStopAtStation(this, sid)) {
+	if (_settings_game.vehicle.train_acceleration_model == AccelerationModel::Realistic) {
+		StationID sid = GetRailStationAt(moving_front->GetRailLocation());
+		if (sid != StationID::Invalid() && this->current_order.ShouldStopAtStation(this, sid)) {
 			int station_ahead;
 			int station_length;
-			int stop_at = GetTrainStopLocation(sid, moving_front->tile, moving_front, &station_ahead, &station_length);
+			int stop_at = GetTrainStopLocation(sid, moving_front->GetRailLocation(), moving_front, &station_ahead, &station_length);
 
 			/* The distance to go is whatever is still ahead of the train minus the
 			 * distance from the train's stop location to the end of the platform */
@@ -3139,9 +3168,11 @@ static void TrainEnterStation(Train *consist, StationID station)
 
 	consist->BeginLoading();
 
-	TileIndex tile = consist->GetMovingFront()->tile;
-	TriggerStationRandomisation(st, tile, StationRandomTrigger::VehicleArrives);
-	TriggerStationAnimation(st, tile, StationAnimationTrigger::VehicleArrives);
+	RailLocation location = consist->GetMovingFront()->GetRailLocation();
+	if (location.layer == RailLayer::Surface) {
+		TriggerStationRandomisation(st, location.tile, StationRandomTrigger::VehicleArrives);
+		TriggerStationAnimation(st, location.tile, StationAnimationTrigger::VehicleArrives);
+	}
 }
 
 /**
@@ -3479,9 +3510,9 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 					if (vets.Test(VehicleEnterTileState::CannotEnter)) {
 						goto invalid_rail;
 					}
-					if (vets.Test(VehicleEnterTileState::EnteredStation)) {
-						/* The new position is the end of the platform */
-						TrainEnterStation(first, GetStationIndex(gp.new_tile));
+					if (vets.Test(VehicleEnterTileState::EnteredStation) ||
+							(old_rail.layer == RailLayer::Underground && TrainShouldStopOnPlatform(v, old_rail, gp.x, gp.y))) {
+						TrainEnterStation(first, GetRailStationAt(old_rail));
 					}
 				}
 			} else {
@@ -3723,9 +3754,9 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 					CheckNextTrainTile(first);
 				}
 
-				if (vets.Test(VehicleEnterTileState::EnteredStation)) {
-					/* The new position is the location where we want to stop */
-					TrainEnterStation(first, GetStationIndex(gp.new_tile));
+				if (vets.Test(VehicleEnterTileState::EnteredStation) ||
+						(underground && TrainShouldStopOnPlatform(v, new_rail, gp.x, gp.y))) {
+					TrainEnterStation(first, GetRailStationAt(new_rail));
 				}
 			}
 		} else {
@@ -4217,11 +4248,13 @@ static bool TrainLocoHandler(Train *consist, bool mode)
 		 * might not be marked as wanting a reservation, e.g.
 		 * when an overlength train gets turned around in a station. */
 		const Train *moving_front = consist->GetMovingFront();
-		DiagDirection dir = VehicleExitDir(moving_front->GetMovingDirection(), moving_front->track);
-		if (IsRailDepotTile(moving_front->tile) || IsTileType(moving_front->tile, TileType::TunnelBridge)) dir = DiagDirection::Invalid;
+		if (!IsMetroTrainLocation(moving_front->GetRailLocation()) && !HasLayeredTrainReservation(consist)) {
+			DiagDirection dir = VehicleExitDir(moving_front->GetMovingDirection(), moving_front->track);
+			if (IsRailDepotTile(moving_front->tile) || IsTileType(moving_front->tile, TileType::TunnelBridge)) dir = DiagDirection::Invalid;
 
-		if (UpdateSignalsOnSegment(moving_front->tile, dir, consist->owner) == SigSegState::Path || _settings_game.pf.reserve_paths) {
-			TryPathReserve(consist, true, true);
+			if (UpdateSignalsOnSegment(moving_front->tile, dir, consist->owner) == SigSegState::Path || _settings_game.pf.reserve_paths) {
+				TryPathReserve(consist, true, true);
+			}
 		}
 		consist->flags.Reset(VehicleRailFlag::LeavingStation);
 	}
@@ -4307,9 +4340,9 @@ static bool TrainLocoHandler(Train *consist, bool mode)
 			/* Do not skip waypoints (incl. 'via' stations) when passing through at full speed. */
 			if ((order_type == OT_GOTO_WAYPOINT || order_type == OT_GOTO_STATION) &&
 						consist->current_order.GetNonStopType().Test(OrderNonStopFlag::GoVia) &&
-						moving_front->rail_layer == RailLayer::Surface &&
-						IsTileType(moving_front->tile, TileType::Station) &&
-						consist->current_order.GetDestination() == GetStationIndex(moving_front->tile)) {
+						(consist->current_order.GetDestination() == GetRailStationAt(moving_front->GetRailLocation()) ||
+						 (moving_front->rail_layer == RailLayer::Surface && IsRailWaypointTile(moving_front->tile) &&
+						  consist->current_order.GetDestination() == GetStationIndex(moving_front->tile)))) {
 				ProcessOrders(consist);
 			}
 		}
@@ -4444,7 +4477,8 @@ void Train::OnNewEconomyDay()
 
 		/* update destination */
 		if (this->current_order.IsType(OT_GOTO_STATION)) {
-			TileIndex tile = Station::Get(this->current_order.GetDestination().ToStationID())->train_station.tile;
+			const Station *station = Station::Get(this->current_order.GetDestination().ToStationID());
+			TileIndex tile = station->metro_platform.IsEmpty() ? station->train_station.tile : station->metro_platform.tile;
 			if (tile != INVALID_TILE) this->dest_tile = tile;
 		}
 

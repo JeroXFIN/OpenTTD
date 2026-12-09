@@ -496,6 +496,10 @@ void ChangeOwnershipOfCompanyItems(Owner old_owner, Owner new_owner)
 	/* convert owner of stations (including deleted ones, but excluding buoys) */
 	for (Station *st : Station::Iterate()) {
 		if (st->owner == old_owner) {
+			if (new_owner == INVALID_OWNER && !st->metro_platform.IsEmpty()) {
+				delete st;
+				continue;
+			}
 			/* if a company goes bankrupt, set owner to OWNER_NONE so the sign doesn't disappear immediately
 			 * also, drawing station window would cause reading invalid company's colour */
 			st->owner = new_owner == INVALID_OWNER ? OWNER_NONE : new_owner;
@@ -1579,14 +1583,13 @@ static void ReserveConsist(Station *st, Vehicle *u, CargoArray *consist_capleft,
  * Update the vehicle's load_unload_ticks, the time it will wait until it tries to load or unload
  * again. Adjust for overhang of trains and set it at least to 1.
  * @param front The vehicle to be updated.
- * @param st The station the vehicle is loading at.
  * @param ticks The time it would normally wait, based on cargo loaded and unloaded.
  */
-static void UpdateLoadUnloadTicks(Vehicle *front, const Station *st, int ticks)
+static void UpdateLoadUnloadTicks(Vehicle *front, int ticks)
 {
 	if (front->type == VehicleType::Train && _settings_game.order.station_length_loading_penalty) {
 		/* Each platform tile is worth 2 rail vehicles. */
-		int overhang = front->GetGroundVehicleCache()->cached_total_length - st->GetPlatformLength(front->GetMovingFront()->tile) * TILE_SIZE;
+		int overhang = front->GetGroundVehicleCache()->cached_total_length - GetRailPlatformLength(Train::From(front->GetMovingFront())->GetRailLocation()) * TILE_SIZE;
 		if (overhang > 0) {
 			ticks <<= 1;
 			ticks += (overhang * ticks) / 8;
@@ -1622,7 +1625,7 @@ static void LoadUnloadVehicle(Vehicle *front)
 	if (front->load_unload_ticks != 0) return;
 
 	const Vehicle *moving_front = front->GetMovingFront();
-	if (front->type == VehicleType::Train && (!IsTileType(moving_front->tile, TileType::Station) || GetStationIndex(moving_front->tile) != st->index)) {
+	if (front->type == VehicleType::Train && GetRailStationAt(Train::From(moving_front)->GetRailLocation()) != st->index) {
 		/* The train reversed in the station. Take the "easy" way
 		 * out and let the train just leave as it always did. */
 		front->vehicle_flags.Set(VehicleFlag::LoadingFinished);
@@ -1818,7 +1821,7 @@ static void LoadUnloadVehicle(Vehicle *front)
 	}
 
 	if (anything_loaded || anything_unloaded) {
-		if (front->type == VehicleType::Train) {
+		if (front->type == VehicleType::Train && Train::From(moving_front)->rail_layer == RailLayer::Surface) {
 			TriggerStationRandomisation(st, moving_front->tile, StationRandomTrigger::VehicleLoads);
 			TriggerStationAnimation(st, moving_front->tile, StationAnimationTrigger::VehicleLoads);
 		} else if (front->type == VehicleType::Road) {
@@ -1848,9 +1851,9 @@ static void LoadUnloadVehicle(Vehicle *front)
 			front->vehicle_flags.Set(VehicleFlag::StopLoading);
 		}
 
-		UpdateLoadUnloadTicks(front, st, new_load_unload_ticks);
+		UpdateLoadUnloadTicks(front, new_load_unload_ticks);
 	} else {
-		UpdateLoadUnloadTicks(front, st, 20); // We need the ticks for link refreshing.
+		UpdateLoadUnloadTicks(front, 20); // We need the ticks for link refreshing.
 		bool finished_loading = true;
 		if (front->current_order.IsFullLoadOrder()) {
 			if (front->current_order.GetLoadType() == OrderLoadType::FullLoadAny) {

@@ -2571,6 +2571,7 @@ static void MakeTownHouse(TileIndex tile, Town *t, uint8_t counter, uint8_t stag
 
 	ForAllStationsAroundTiles(TileArea(tile, size.Any(BUILDING_2_TILES_X) ? 2 : 1, size.Any(BUILDING_2_TILES_Y) ? 2 : 1), [t](Station *st, TileIndex) {
 		t->stations_near.insert(st);
+		if (!st->metro_platform.IsEmpty()) UpdateStationAcceptance(st, false);
 		return true;
 	});
 }
@@ -3135,6 +3136,13 @@ void ClearTownHouse(Town *t, TileIndex tile)
 	if (hs->building_flags.Any(BUILDING_HAS_4_TILES)) DoClearTownHouseHelper(tile + TileDiffXY(1, 1), t, ++house);
 
 	RemoveNearbyStations(t, tile, hs->building_flags);
+	if (HasMetroRail()) {
+		const auto size = hs->building_flags;
+		ForAllStationsAroundTiles(TileArea(tile, size.Any(BUILDING_2_TILES_X) ? 2 : 1, size.Any(BUILDING_2_TILES_Y) ? 2 : 1), [](Station *st, TileIndex) {
+			if (!st->metro_platform.IsEmpty()) UpdateStationAcceptance(st, false);
+			return true;
+		});
+	}
 
 	UpdateTownRadius(t);
 }

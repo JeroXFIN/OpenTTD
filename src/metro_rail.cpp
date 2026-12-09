@@ -21,6 +21,7 @@
 #include "pbs.h"
 #include "rail_map.h"
 #include "signal_func.h"
+#include "station_base.h"
 #include "tile_cmd.h"
 #include "train.h"
 #include "tunnel_map.h"
@@ -44,6 +45,7 @@ struct MetroCell {
 	TrackdirBits signals{};
 	TrackdirBits one_way{};
 	TrackdirBits green{};
+	StationID station = StationID::Invalid();
 };
 
 struct MetroPortal {
@@ -303,6 +305,7 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track
 		if (ownership.Failed()) return ownership;
 		tracks = cell->tracks;
 		if (tracks.Test(track)) return CommandCost(STR_ERROR_ALREADY_BUILT);
+		if (cell->station != StationID::Invalid()) return CMD_ERROR;
 		if (cell->signals.Any() && TracksOverlap(tracks | track)) return CommandCost(STR_ERROR_MUST_REMOVE_SIGNALS_FIRST);
 		if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	}
@@ -324,6 +327,7 @@ CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track trac
 	CommandCost ownership = CheckOwnership(cell->owner);
 	if (ownership.Failed()) return ownership;
 	if (cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (cell->station != StationID::Invalid()) return CMD_ERROR;
 	if (cell->signals.Any(TrackToTrackdirBits(track))) return CommandCost(STR_ERROR_MUST_REMOVE_SIGNALS_FIRST);
 	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 
@@ -428,7 +432,7 @@ CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir d
 	if (!CanBuildMetro() || !IsValidTrackdir(direction) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	MetroCell *cell = FindMetroCell(tile);
 	if (cell == nullptr || !cell->tracks.Test(TrackdirToTrack(direction)) || TracksOverlap(cell->tracks) ||
-			cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_NO_SUITABLE_RAILROAD_TRACK);
+			cell->station != StationID::Invalid() || cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_NO_SUITABLE_RAILROAD_TRACK);
 	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
 	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 	if (cell->signals.Test(direction)) return CommandCost(STR_ERROR_ALREADY_BUILT);
@@ -466,14 +470,69 @@ CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir 
 	return {ExpensesType::Construction, _price[Price::ClearSignals]};
 }
 
+StationID GetRailStationAt(RailLocation location)
+{
+	if (location.layer == RailLayer::Surface) {
+		return IsValidTile(location.tile) && IsRailStationTile(location.tile) ? GetStationIndex(location.tile) : StationID::Invalid();
+	}
+	const MetroCell *cell = FindMetroCell(location.tile);
+	return cell == nullptr ? StationID::Invalid() : cell->station;
+}
+
+uint GetRailPlatformLength(RailLocation location, DiagDirection direction)
+{
+	StationID id = GetRailStationAt(location);
+	if (id == StationID::Invalid()) return 0;
+	if (location.layer == RailLayer::Surface) {
+		const Station *station = Station::Get(id);
+		return direction == DiagDirection::Invalid ? station->GetPlatformLength(location.tile) : station->GetPlatformLength(location.tile, direction);
+	}
+
+	Track track = FindFirstTrack(GetMetroTrackBits(location));
+	auto count_ahead = [&](DiagDirection dir) {
+		uint count = 0;
+		RailLocation next = MetroStep(location, dir);
+		while (next.layer == location.layer && GetRailStationAt(next) == id && GetMetroTrackBits(next).Test(track)) {
+			++count;
+			next = MetroStep(next, dir);
+		}
+		return count;
+	};
+	if (direction != DiagDirection::Invalid) return 1 + count_ahead(direction);
+	DiagDirection end = TrackdirToExitdir(TrackToTrackdir(track));
+	return 1 + count_ahead(end) + count_ahead(ReverseDiagDir(end));
+}
+
+CommandCost CheckMetroPlatformTile(TileIndex tile, Track track)
+{
+	if (!CanBuildMetro() || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	const MetroCell *cell = FindMetroCell(tile);
+	if (cell == nullptr) return CmdBuildMetroTrack({}, tile, track);
+	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
+	if (cell->station != StationID::Invalid() || cell->tracks != track) return CommandCost(STR_ERROR_NO_SUITABLE_RAILROAD_TRACK);
+	if (cell->signals.Any()) return CommandCost(STR_ERROR_MUST_REMOVE_SIGNALS_FIRST);
+	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+	return CommandCost();
+}
+
+void SetMetroPlatformTile(TileIndex tile, StationID station)
+{
+	auto &cell = _metro_cells.at(tile);
+	cell.station = station;
+	YapfNotifyTrackLayoutChange(tile, FindFirstTrack(cell.tracks));
+}
+
 void ChangeMetroOwner(Owner old_owner, Owner new_owner)
 {
 	int units = 0;
 	uint signals = 0;
+	uint platforms = 0;
 	for (auto &[tile, cell] : _metro_cells) {
 		if (cell.owner != old_owner) continue;
 		units += InfrastructureUnits(cell.tracks);
 		signals += cell.signals.Count();
+		platforms += cell.station != StationID::Invalid();
 		if (new_owner != INVALID_OWNER) cell.owner = new_owner;
 	}
 	if (units == 0) return;
@@ -486,9 +545,11 @@ void ChangeMetroOwner(Owner old_owner, Owner new_owner)
 	} else {
 		AdjustInfrastructure(new_owner, units);
 		Company::Get(new_owner)->infrastructure.signal += signals;
+		Company::Get(new_owner)->infrastructure.station += platforms;
 	}
 	AdjustInfrastructure(old_owner, -units);
 	Company::Get(old_owner)->infrastructure.signal -= signals;
+	Company::Get(old_owner)->infrastructure.station -= platforms;
 	YapfNotifyTrackLayoutChange(INVALID_TILE, Track::Invalid);
 }
 
@@ -498,6 +559,7 @@ void CountCompanyMetroInfrastructure()
 		if (Company *company = Company::GetIfValid(cell.owner); company != nullptr) {
 			company->infrastructure.rail[cell.railtype] += InfrastructureUnits(cell.tracks);
 			company->infrastructure.signal += cell.signals.Count();
+			company->infrastructure.station += cell.station != StationID::Invalid();
 		}
 	}
 }

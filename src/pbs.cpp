@@ -344,6 +344,22 @@ std::optional<bool> TryReserveLayeredSignal(const Train *train, RailLocation ori
 	if (!layered) return std::nullopt;
 	if (path.empty() || path.front().location != entry || path.front().direction != entry_direction) return false;
 
+	/* The station goal is the first matching tile. A platform remains a sequence
+	 * of normal rail locations, so acquire every cell through its far end. */
+	const auto [goal, goal_direction] = path.back();
+	const StationID platform = goal.layer == RailLayer::Underground ? GetRailStationAt(goal) : StationID::Invalid();
+	const DiagDirection platform_direction = TrackdirToExitdir(goal_direction);
+	int platform_overrun = 0;
+	if (platform != StationID::Invalid()) {
+		int length = GetRailPlatformLength(goal) * TILE_SIZE;
+		platform_overrun = length - GetTrainPlatformStopOffset(platform, length, train);
+		for (RailLocation next = MetroStep(goal, platform_direction);
+				next.layer == RailLayer::Underground && GetRailStationAt(next) == platform;
+				next = MetroStep(next, platform_direction)) {
+			path.push_back({next, goal_direction});
+		}
+	}
+
 	/* Leave room for the whole train past the last junction or connector before
 	 * treating another signal or an end of line as a safe waiting point. */
 	uint room = 0;
@@ -366,7 +382,14 @@ std::optional<bool> TryReserveLayeredSignal(const Train *train, RailLocation ori
 		}
 		const bool safe = room >= train->gcache.cached_total_length + TILE_SIZE;
 		if (i + 1 == path.size()) {
-			if (!safe) return false;
+			if (platform != StationID::Invalid()) {
+				/* The tail must clear the last junction or ramp at the actual stop,
+				 * including a vehicle centre's distance from its nose. */
+				if (static_cast<int>(room) - platform_overrun + train->GetMovingFront()->gcache.cached_veh_length / 2 <
+						train->gcache.cached_total_length) return false;
+			} else if (!safe) {
+				return false;
+			}
 			break;
 		}
 		if (safe && HasRailSignal(path[i + 1].location, path[i + 1].direction)) {

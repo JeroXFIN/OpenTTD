@@ -10,6 +10,8 @@
 #ifndef STATION_BASE_H
 #define STATION_BASE_H
 
+#include "metro_rail.h"
+
 #include "core/flatset_type.hpp"
 #include "core/random_func.hpp"
 #include "base_station_base.h"
@@ -594,6 +596,8 @@ public:
 
 	RoadStop *GetPrimaryRoadStop(const RoadVehicle *v) const;
 
+	TileArea metro_platform{}; ///< Projected bounds of a straight underground train platform.
+
 	RoadStop *bus_stops = nullptr; ///< All the road stops
 	TileArea bus_station{}; ///< Tile area the bus 'station' part covers
 	RoadStop *truck_stops = nullptr; ///< All the truck stops
@@ -693,9 +697,13 @@ void ForAllStationsAroundTiles(const TileArea &ta, Func func)
 	 * to find the possible nearby stations. */
 	uint max_c = _settings_game.station.modified_catchment ? MAX_CATCHMENT : CA_UNMODIFIED;
 	TileArea ta_ext = TileArea(ta).Expand(max_c);
+	const bool has_metro = HasMetroRail();
 	for (TileIndex tile : ta_ext) {
-		if (!IsTileType(tile, TileType::Station)) continue;
-		seen_stations.insert(GetStationIndex(tile));
+		if (IsTileType(tile, TileType::Station)) seen_stations.insert(GetStationIndex(tile));
+		if (has_metro) {
+			StationID metro = GetRailStationAt({tile, RailLayer::Underground});
+			if (metro != StationID::Invalid()) seen_stations.insert(metro);
+		}
 	}
 
 	for (StationID stationid : seen_stations) {

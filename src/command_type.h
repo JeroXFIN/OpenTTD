@@ -386,6 +386,8 @@ enum class Commands : uint8_t {
 	RemoveMetroPortal,
 	BuildMetroSignal,
 	RemoveMetroSignal,
+	BuildMetroStation,
+	RemoveMetroStation,
 
 	End, ///< @important Must ALWAYS be on the end of this list!! (period)
 };

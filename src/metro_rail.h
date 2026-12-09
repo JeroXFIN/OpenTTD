@@ -15,6 +15,9 @@
 #include "rail_type.h"
 #include "tile_type.h"
 #include "track_type.h"
+#include "station_type.h"
+
+class CommandCost;
 
 enum class RailLayer : uint8_t {
 	Surface,
@@ -54,6 +57,12 @@ bool HasRailPathSignal(RailLocation location, Trackdir direction);
 bool IsRailOnewaySignalBlocking(RailLocation location, Trackdir direction);
 bool IsRailSignalGreen(RailLocation location, Trackdir direction);
 void SetRailPathSignalGreen(RailLocation location, Trackdir direction, bool green);
+
+StationID GetRailStationAt(RailLocation location);
+uint GetRailPlatformLength(RailLocation location, DiagDirection direction = DiagDirection::Invalid);
+
+CommandCost CheckMetroPlatformTile(TileIndex tile, Track track);
+void SetMetroPlatformTile(TileIndex tile, StationID station);
 
 TrackBits GetMetroTrackReservation(TileIndex tile);
 void SetMetroTrackReservation(TileIndex tile, TrackBits reservation);

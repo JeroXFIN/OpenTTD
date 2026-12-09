@@ -765,9 +765,10 @@ struct CYapfMetroRail : CYapfBaseT<MetroRailYapfTypes>, CYapfSegmentCostCacheNon
 			return next.new_td_bits.Count() == 1 && HasRailSignal(next.new_tile, FindFirstTrackdir(next.new_td_bits));
 		}
 		if (this->destination.station != StationID::Invalid()) {
-			return node.key.layer == RailLayer::Surface && HasStationTileRail(node.GetTile()) &&
-					GetStationIndex(node.GetTile()) == this->destination.station &&
-					GetRailStationTrack(node.GetTile()) == TrackdirToTrack(node.GetTrackdir());
+			const RailLocation location = node.GetLocation();
+			if (GetRailStationAt(location) == this->destination.station) return true;
+			return location.layer == RailLayer::Surface && IsRailWaypointTile(location.tile) &&
+					GetStationIndex(location.tile) == this->destination.station;
 		}
 		if (this->destination.location.tile != INVALID_TILE) return node.GetLocation() == this->destination.location;
 		return node.key.layer == RailLayer::Surface && IsRailDepotTile(node.GetTile());
