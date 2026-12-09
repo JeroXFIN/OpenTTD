@@ -8,6 +8,7 @@
 /** @file map.cpp Base functions related to the map and distances on them. */
 
 #include "stdafx.h"
+#include "metro_rail.h"
 #include "debug.h"
 #include "water_map.h"
 #include "error_func.h"
@@ -43,6 +44,8 @@
 			(size_y & (size_y - 1)) != 0) {
 		FatalError("Invalid map size");
 	}
+
+	ResetMetroRail();
 
 	Debug(Facility::Map, Severity::Error, "Allocating map of size {}x{}", size_x, size_y);
 
