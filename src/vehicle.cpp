@@ -2865,7 +2865,8 @@ void Vehicle::ShowVisualEffect() const
 		 * - is entering a station with an order to stop there and its speed is equal to maximum station entering speed
 		 */
 		if (t->flags.Test(VehicleRailFlag::Reversing) ||
-				(IsRailStationTile(moving_front->tile) && t->IsFrontEngine() && t->current_order.ShouldStopAtStation(t, GetStationIndex(moving_front->tile)) &&
+				(Train::From(moving_front)->rail_layer == RailLayer::Surface &&
+				IsRailStationTile(moving_front->tile) && t->IsFrontEngine() && t->current_order.ShouldStopAtStation(t, GetStationIndex(moving_front->tile)) &&
 				t->cur_speed >= max_speed)) {
 			return;
 		}
@@ -2874,6 +2875,7 @@ void Vehicle::ShowVisualEffect() const
 	const Vehicle *v = this;
 
 	do {
+		if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
 		bool advanced = HasBit(v->vcache.cached_vis_effect, VE_ADVANCED_EFFECT);
 		int effect_offset = GB(v->vcache.cached_vis_effect, VE_OFFSET_START, VE_OFFSET_COUNT) - VE_OFFSET_CENTRE;
 		VisualEffectSpawnModel effect_model = VisualEffectSpawnModel::None;

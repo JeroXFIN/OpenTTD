@@ -70,7 +70,10 @@ Track YapfTrainChooseTrack(const Train *v, TileIndex tile, DiagDirection enterdi
  * @return The first successor's track, the origin track for a zero-length route,
  *         or Track::Invalid if a path was not found.
  */
-Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin, Trackdir origin_trackdir, RailLocation destination, bool &path_found);
+Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin, Trackdir origin_trackdir, RailLocation destination, bool &path_found, bool use_cache = true);
+
+/** Resolve the train's current order over both rail layers. */
+Track YapfMetroChooseTrainTrack(const Train *train, RailLocation origin, Trackdir trackdir, bool &uses_metro);
 
 /**
  * Used when user sends road vehicle to the nearest depot or if road vehicle needs servicing using YAPF.

@@ -2968,6 +2968,9 @@ bool TryPathReserve(Train *consist, bool mark_as_stuck, bool first_tile_okay)
 	assert(consist->IsFrontEngine());
 
 	const Train *moving_front = consist->GetMovingFront();
+	/* Layered movement uses occupancy holds. The legacy surface PBS cannot reserve a metro path. */
+	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return false;
+
 
 	/* We have to handle depots specially as the track follower won't look
 	 * at the depot tile itself but starts from the next tile. If we are still
@@ -3509,16 +3512,17 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				if (v->IsMovingFront()) {
 					/* Currently the locomotive is active. Determine which one of the
 					 * available tracks to choose */
+					Track routed_track = Track::Invalid;
+					if (HasMetroRail() && bits.Count() > 1 && first->dest_tile != INVALID_TILE &&
+							(metro_move || (!_settings_game.pf.reserve_paths && GetReservedTrackbits(new_rail).None()))) {
+						bool uses_metro = false;
+						Track next = YapfMetroChooseTrainTrack(first, old_rail, v->GetVehicleTrackdir(), uses_metro);
+						if (IsValidTrack(next) && (uses_metro || metro_move) && bits.Test(next)) routed_track = next;
+					}
 					if (metro_move) {
-						Track track = FindFirstTrack(bits);
-						if (bits.Count() != 1) {
-							if (first->dest_tile == INVALID_TILE) goto invalid_rail;
-							bool found = false;
-							track = YapfMetroChooseTrack(first->owner, first->compatible_railtypes, old_rail,
-									v->GetVehicleTrackdir(), {first->dest_tile}, found);
-							if (!found || !bits.Test(track)) goto invalid_rail;
-						}
-						chosen_track = TrackBits{track};
+						chosen_track = IsValidTrack(routed_track) ? routed_track : FindFirstTrack(bits);
+					} else if (IsValidTrack(routed_track)) {
+						chosen_track = routed_track;
 					} else {
 						chosen_track = ChooseTrainTrack(first, gp.new_tile, enterdir, bits, false, nullptr, true);
 					}
@@ -3583,7 +3587,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						 * This does not apply if the reason for reversing is a one-way
 						 * signal blocking us, because a train would then be stuck forever. */
 						if (!_settings_game.pf.reverse_at_signals && !HasOnewaySignalBlockingTrackdir(gp.new_tile, i) &&
-								UpdateSignalsOnSegment(v->tile, enterdir, v->owner) == SigSegState::Path) {
+								old_rail.layer == RailLayer::Surface && UpdateSignalsOnSegment(v->tile, enterdir, v->owner) == SigSegState::Path) {
 							first->wait_counter = 0;
 							return false;
 						}
@@ -4257,6 +4261,7 @@ static bool TrainLocoHandler(Train *consist, bool mode)
 			/* Do not skip waypoints (incl. 'via' stations) when passing through at full speed. */
 			if ((order_type == OT_GOTO_WAYPOINT || order_type == OT_GOTO_STATION) &&
 						consist->current_order.GetNonStopType().Test(OrderNonStopFlag::GoVia) &&
+						moving_front->rail_layer == RailLayer::Surface &&
 						IsTileType(moving_front->tile, TileType::Station) &&
 						consist->current_order.GetDestination() == GetStationIndex(moving_front->tile)) {
 				ProcessOrders(consist);

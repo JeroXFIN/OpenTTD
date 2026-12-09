@@ -38,6 +38,7 @@
 #include "zoom_func.h"
 #include "framerate_type.h"
 #include "roadveh_cmd.h"
+#include "train.h"
 #include "road_cmd.h"
 #include "newgrf_roadstop.h"
 
@@ -587,7 +588,7 @@ static bool RoadVehCheckTrainCrash(RoadVehicle *v)
 		if (!IsLevelCrossingTile(tile)) continue;
 
 		if (HasVehicleNearTileXY(v->x_pos, v->y_pos, 4, [&u](const Vehicle *t) {
-				return t->type == VehicleType::Train && abs(t->z_pos - u->z_pos) <= 6;
+				return t->type == VehicleType::Train && Train::From(t)->rail_layer == RailLayer::Surface && abs(t->z_pos - u->z_pos) <= 6;
 			})) {
 			RoadVehCrash(v);
 			return true;
