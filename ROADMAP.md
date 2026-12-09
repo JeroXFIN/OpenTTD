@@ -64,6 +64,8 @@ Extend the train rail-location seam through movement, direction and stop checks,
 
 ## M3. Make junctions safe with path signals
 
+The `metro/m3-signalling` branch implements directional underground path-signal commands and mixed-layer reservation ownership. The M3 report records the acceptance results and the remaining limitations on route selection and reservation length. [M3 report](M3_REPORT.md)
+
 Add stock path signal construction and rendering data for metro cells. Route PBS reservation, occupancy and signal propagation through the layer-aware rail location and portal edges. Exercise terminal and portal holding, conflict rollback, tail release, reservation invalidation and reverse or crash handling. Preserve existing surface signal behavior on mixed routes. [PBS](src/pbs.cpp) · [Signal segment traversal](src/signal.cpp) · [Reservation decisions in YAPF](src/pathfinder/yapf/yapf_rail.cpp)
 
 ### Acceptance
