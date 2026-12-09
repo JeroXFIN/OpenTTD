@@ -27,6 +27,8 @@ M2 uses a single train for its route fixture and two trains for a controlled col
 
 ## M0. Prove the rail location and portal seams
 
+Phase 2 implements this proof on the separate `metro/phase-2-poc` branch. The native train fixture and offscreen projection fixture cover the geometry, movement, reservation isolation and legacy tunnel checks. The projection fixture uses a synthetic sprite at train and track coordinates. The report records the remaining acceptance gaps for review before M1. [Phase 2 report](PHASE2_REPORT.md)
+
 In isolated scratch work, trace a train across an explicit reciprocal portal segment with an independent physical tile and rail layer. Determine deterministic Z and incline updates through the proposed grade, including per-wagon transitions. Compare the scoped seam with the existing surface and tunnel/bridge paths. Use the same adjacent-edge query in the experiment for movement and rail following. Record assumptions on supported portal terrain, coordinate validity, clipping and transition clearance. [Train movement](src/train_cmd.cpp) · [Ground vehicle inclination](src/ground_vehicle.hpp) · [Rail track follower](src/pathfinder/follow_track.hpp) · [Tile projection](src/viewport.cpp)
 
 ### Acceptance

@@ -1,5 +1,13 @@
 # OpenTTD Metro architecture and feasibility
 
+## Phase 2 proof of concept
+
+The experiment uses a sparse ordered map keyed by projected XY, with `RailLocation` carrying the layer at every portal edge and on every train part. A portal connects an ordinary straight surface rail head to an adjacent underground ramp. The ramp descends one height level per tile to the fixed −8 datum. The fixture builder supports dry flat surface heads at height zero or one. This representation needs a protected surface footprint and construction lifecycle before general gameplay.
+
+The scoped exact-location search uses the native YAPF queue and surface follower with layer in the search node key. Its segments are uncached. Ordinary order routing and the shared surface segment cache retain their baseline keys. The controller uses native train movement and reversal, and takes basic layer-specific track holds as the consist passes. Surface block occupancy filters underground vehicles. Connected signal traversal and PBS look-ahead remain later work. [Metro topology](src/metro_rail.cpp) · [Rail YAPF](src/pathfinder/yapf/yapf_rail.cpp) · [Train movement](src/train_cmd.cpp) · [Reservations](src/pbs.cpp)
+
+The automated fixture uses real stock train parts and the native reverse command on a controlled map. See [the Phase 2 report](PHASE2_REPORT.md) for the results, evidence boundaries and outstanding risks.
+
 ## Decision for review
 
 Use **a sparse, native underground railway layer** in the independent `JeroXFIN/OpenTTD` fork. Keep the surface map and `TileIndex` intact. Give the train and rail subsystems a location that identifies both the projected surface cell and the railway layer. Join the two layers with explicit, traversable portals. Use the existing train controller, track geometry, YAPF, path-based signalling, station orders, and cargo economy.
