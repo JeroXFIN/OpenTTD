@@ -199,7 +199,8 @@ static SmallSet<DiagDirection, SIG_GLOB_SIZE> _globset("_globset"); ///< set of 
  */
 static bool IsTrainAndNotInDepot(const Vehicle *v)
 {
-	return v->type == VehicleType::Train && Train::From(v)->track != Track::Depot;
+	return v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Surface &&
+			Train::From(v)->track != Track::Depot;
 }
 
 

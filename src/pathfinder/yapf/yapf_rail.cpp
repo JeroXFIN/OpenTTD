@@ -14,6 +14,7 @@
 #include "yapf_node_rail.hpp"
 #include "yapf_costrail.hpp"
 #include "yapf_destrail.hpp"
+#include "../../metro_rail.h"
 #include "../../viewport_func.h"
 #include "../../newgrf_station.h"
 
@@ -592,6 +593,145 @@ struct CYapfAnyDepotRailNo90 : CYapfRailBase<CYapfRail_TypesT<CYapfAnyDepotRailN
 
 struct CYapfAnySafeTileRail     : CYapfRailBase<CYapfRail_TypesT<CYapfAnySafeTileRail    , CFollowTrackFreeRail    , CYapfDestinationAnySafeTileRailT , CYapfFollowAnySafeTileRailT>> {};
 struct CYapfAnySafeTileRailNo90 : CYapfRailBase<CYapfRail_TypesT<CYapfAnySafeTileRailNo90, CFollowTrackFreeRailNo90, CYapfDestinationAnySafeTileRailT , CYapfFollowAnySafeTileRailT>> {};
+
+namespace {
+
+/** Layer-aware exact-route nodes share the ordinary YAPF queue and node machinery. */
+struct MetroRailNodeKey : CYapfNodeKeyTrackDir {
+	RailLayer layer;
+
+	uint32_t CalcHash() const
+	{
+		static_assert(2 * MAX_MAP_SIZE_BITS + 5 <= 32);
+		return (this->tile.base() << 5) | (to_underlying(this->td) << 1) | to_underlying(this->layer);
+	}
+
+	bool operator==(const MetroRailNodeKey &other) const
+	{
+		return CYapfNodeKeyTrackDir::operator==(other) && this->layer == other.layer;
+	}
+
+	void Dump(DumpTarget &dmp) const
+	{
+		CYapfNodeKeyTrackDir::Dump(dmp);
+		dmp.WriteValue("layer", this->layer == RailLayer::Surface ? "surface" : "underground");
+	}
+};
+
+struct MetroRailNode : CYapfNodeT<MetroRailNodeKey, MetroRailNode> {
+	void Set(MetroRailNode *parent, RailLocation location, Trackdir trackdir, bool choice)
+	{
+		CYapfNodeT::Set(parent, location.tile, trackdir, choice);
+		this->key.layer = location.layer;
+	}
+
+	RailLocation GetLocation() const { return {this->GetTile(), this->key.layer}; }
+};
+
+struct MetroTrackFollower {
+	RailLocation new_tile;
+	TrackdirBits new_td_bits{};
+	int tiles_skipped = 0;
+
+	bool Follow(Owner owner, RailTypes railtypes, RailLocation old_tile, Trackdir trackdir)
+	{
+		DiagDirection exit = TrackdirToExitdir(trackdir);
+		this->new_tile = MetroStep(old_tile, exit);
+
+		/* Let the native surface follower handle spans, depot reversals, and station platforms. */
+		if (old_tile.layer == RailLayer::Surface) {
+			bool enters_span = IsTileType(old_tile.tile, TileType::TunnelBridge) && GetTunnelBridgeDirection(old_tile.tile) == exit;
+			bool reverses_in_depot = IsRailDepotTile(old_tile.tile) && GetRailDepotDirection(old_tile.tile) != exit;
+			if (enters_span || reverses_in_depot || (this->new_tile.tile != INVALID_TILE && this->new_tile.layer == RailLayer::Surface)) {
+				CFollowTrackRail follower(owner, railtypes);
+				if (!follower.Follow(old_tile.tile, trackdir)) return false;
+				this->new_tile = {follower.new_tile, RailLayer::Surface};
+				this->new_td_bits = follower.new_td_bits;
+				this->tiles_skipped = follower.tiles_skipped;
+			}
+		}
+
+		RailType new_type = GetMetroRailType(this->new_tile);
+		if (new_type == INVALID_RAILTYPE || GetMetroRailOwner(this->new_tile) != owner || (railtypes.Any() && !railtypes.Test(new_type))) return false;
+
+		if (this->new_tile.layer != RailLayer::Surface || old_tile.layer != RailLayer::Surface) {
+			this->new_td_bits = GetMetroTrackStatus(this->new_tile, ReverseDiagDir(exit)).trackdirs & DiagdirReachesTrackdirs(exit);
+		}
+		if (this->new_tile != old_tile && Rail90DegTurnDisallowed(GetMetroRailType(old_tile), new_type)) {
+			this->new_td_bits.Reset(TrackdirCrossesTrackdirs(trackdir));
+		}
+		if (this->new_tile.layer == RailLayer::Surface) {
+			for (Trackdir next : this->new_td_bits) {
+				if (HasOnewaySignalBlockingTrackdir(this->new_tile.tile, next)) this->new_td_bits.Reset(next);
+			}
+		}
+		return this->new_td_bits.Any();
+	}
+};
+
+struct CYapfMetroRail;
+
+struct MetroRailYapfTypes {
+	using Tpf = CYapfMetroRail;
+	using TrackFollower = MetroTrackFollower;
+	using NodeList = ::NodeList<MetroRailNode, 8, 10>;
+	using VehicleType = Train;
+};
+
+/** Exact-location rail search for the metro proof. Keep ordinary train order routing and its cache separate. */
+struct CYapfMetroRail : CYapfBaseT<MetroRailYapfTypes>, CYapfSegmentCostCacheNoneT<MetroRailYapfTypes> {
+	Owner owner;
+	RailTypes railtypes;
+	RailLocation destination;
+
+	CYapfMetroRail(Owner owner, RailTypes railtypes, RailLocation destination) : owner(owner), railtypes(railtypes), destination(destination) {}
+
+	void PfFollowNode(MetroRailNode &node)
+	{
+		MetroTrackFollower follower;
+		if (follower.Follow(this->owner, this->railtypes, node.GetLocation(), node.GetTrackdir())) this->AddMultipleNodes(&node, follower);
+	}
+
+	bool PfCalcCost(MetroRailNode &node, const MetroTrackFollower *follower)
+	{
+		int length = IsDiagonalTrackdir(node.GetTrackdir()) ? YAPF_TILE_LENGTH : YAPF_TILE_CORNER_LENGTH;
+		node.cost = node.parent->cost + length + follower->tiles_skipped * YAPF_TILE_LENGTH;
+		return true;
+	}
+
+	bool PfCalcEstimate(MetroRailNode &node)
+	{
+		/* A zero heuristic makes no assumptions about the portal's projected cost. */
+		node.estimate = node.cost;
+		return true;
+	}
+
+	bool PfDetectDestination(const MetroRailNode &node) const { return node.GetLocation() == this->destination; }
+	char TransportTypeChar() const { return 'm'; }
+};
+
+} // namespace
+
+Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin, Trackdir origin_trackdir, RailLocation destination, bool &path_found)
+{
+	path_found = false;
+	if (!IsValidTrackdir(origin_trackdir) || railtypes == INVALID_RAILTYPES || !IsValidTile(destination.tile)) return Track::Invalid;
+
+	RailType origin_type = GetMetroRailType(origin);
+	if (origin_type == INVALID_RAILTYPE || GetMetroRailOwner(origin) != owner || (railtypes.Any() && !railtypes.Test(origin_type))) return Track::Invalid;
+	if (!GetMetroTrackStatus(origin).trackdirs.Test(origin_trackdir)) return Track::Invalid;
+
+	CYapfMetroRail pathfinder(owner, railtypes, destination);
+	MetroRailNode &start = pathfinder.CreateNewNode();
+	start.Set(nullptr, origin, origin_trackdir, false);
+	pathfinder.AddStartupNode(start);
+	path_found = pathfinder.FindPath(nullptr);
+	if (!path_found) return Track::Invalid;
+
+	const MetroRailNode *first = pathfinder.GetBestNode();
+	while (first->parent != nullptr && first->parent != &start) first = first->parent;
+	return TrackdirToTrack(first->GetTrackdir());
+}
 
 
 Track YapfTrainChooseTrack(const Train *v, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found, bool reserve_track, PBSTileInfo *target, TileIndex *dest)

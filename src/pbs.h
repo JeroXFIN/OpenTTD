@@ -15,12 +15,17 @@
 #include "track_type.h"
 #include "vehicle_type.h"
 
+struct RailLocation;
+
 TrackBits GetReservedTrackbits(TileIndex t);
+TrackBits GetReservedTrackbits(RailLocation location);
 
 void SetRailStationPlatformReservation(TileIndex start, DiagDirection dir, bool b);
 
 bool TryReserveRailTrack(TileIndex tile, Track t, bool trigger_stations = true);
+bool TryReserveRailTrack(RailLocation location, Track t, bool trigger_stations = true);
 void UnreserveRailTrack(TileIndex tile, Track t);
+void UnreserveRailTrack(RailLocation location, Track t);
 
 /** This struct contains information about the end of a reserved path. */
 struct PBSTileInfo {

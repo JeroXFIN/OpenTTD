@@ -372,7 +372,7 @@ uint16_t Train::GetCurveSpeedLimit() const
 
 	if (max_speed != absolute_max_speed) {
 		/* Apply the current railtype's curve speed advantage */
-		const RailTypeInfo *rti = GetRailTypeInfo(GetRailType(this->tile));
+		const RailTypeInfo *rti = GetRailTypeInfo(this->GetCurrentRailType());
 		max_speed += (max_speed / 2) * rti->curve_speed;
 
 		if (this->tcache.cached_tilt) {
@@ -1651,10 +1651,10 @@ static void UpdateStatusAfterSwap(Train *v, bool reverse = true)
 	/* Maybe reverse the direction. */
 	if (reverse) v->direction = ReverseDir(v->direction);
 
-	/* Call the proper EnterTile function unless we are in a wormhole. */
-	if (v->track != Track::Wormhole) {
+	/* Call the surface EnterTile function only for a vehicle on that layer. */
+	if (v->rail_layer == RailLayer::Surface && v->track != Track::Wormhole) {
 		VehicleEnterTile(v, v->tile, v->x_pos, v->y_pos);
-	} else {
+	} else if (v->track == Track::Wormhole) {
 		/* VehicleEnterTile_TunnelBridge() sets Track::Wormhole when the vehicle
 		 * is on the last bit of the bridge head (frame == TILE_SIZE - 1).
 		 * If we were swapped with such a vehicle, we have set Track::Wormhole,
@@ -1707,6 +1707,7 @@ static void ReverseTrainSwapVeh(Train *v, int l, int r)
 		std::swap(a->y_pos, b->y_pos);
 		std::swap(a->tile,  b->tile);
 		std::swap(a->z_pos, b->z_pos);
+		std::swap(a->rail_layer, b->rail_layer);
 
 		SwapTrainFlags(&a->gv_flags, &b->gv_flags);
 	} else {
@@ -1756,7 +1757,9 @@ bool TrainOnCrossing(TileIndex tile)
 {
 	assert(IsLevelCrossingTile(tile));
 
-	return HasVehicleOnTile(tile, IsTrain);
+	return HasVehicleOnTile(tile, [](const Vehicle *v) {
+		return IsTrain(v) && Train::From(v)->rail_layer == RailLayer::Surface;
+	});
 }
 
 /**
@@ -2033,7 +2036,7 @@ static bool IsWholeTrainInsideDepot(const Train *v)
 static void ReverseTrainDirection(Train *consist)
 {
 	Train *moving_front = consist->GetMovingFront();
-	if (IsRailDepotTile(moving_front->tile)) {
+	if (moving_front->rail_layer == RailLayer::Surface && IsRailDepotTile(moving_front->tile)) {
 		if (IsWholeTrainInsideDepot(consist)) return;
 		InvalidateWindowData(WindowClass::VehicleDepot, moving_front->tile);
 	}
@@ -2068,7 +2071,7 @@ static void ReverseTrainDirection(Train *consist)
 		AdvanceWagonsAfterSwap(moving_front);
 	}
 
-	if (IsRailDepotTile(moving_front->tile)) {
+	if (moving_front->rail_layer == RailLayer::Surface && IsRailDepotTile(moving_front->tile)) {
 		InvalidateWindowData(WindowClass::VehicleDepot, moving_front->tile);
 	}
 
@@ -2095,6 +2098,9 @@ static void ReverseTrainDirection(Train *consist)
 		consist->flags.Reset(VehicleRailFlag::Stuck);
 		return;
 	}
+
+	/* The experimental connector has occupancy reservations but no signal blocks. */
+	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return;
 
 	/* VehicleExitDir does not always produce the desired dir for depots and
 	 * tunnels/bridges that is needed for UpdateSignalsOnSegment. */
@@ -2297,6 +2303,8 @@ static void CheckNextTrainTile(Train *consist)
 
 	/* Exit if we are inside a depot. */
 	if (moving_front->track == Track::Depot) return;
+	/* The proof of concept reserves occupied metro tracks without signal look-ahead. */
+	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return;
 
 	switch (consist->current_order.GetType()) {
 		/* Exit if we reached our destination depot. */
@@ -2433,6 +2441,11 @@ static bool CheckTrainStayInDepot(Train *v)
  */
 static void ClearPathReservation(const Train *v, TileIndex tile, Trackdir track_dir)
 {
+	if (v->rail_layer == RailLayer::Underground) {
+		UnreserveRailTrack(v->GetRailLocation(), TrackdirToTrack(track_dir));
+		return;
+	}
+
 	DiagDirection dir = TrackdirToExitdir(track_dir);
 
 	if (IsTileType(tile, TileType::TunnelBridge)) {
@@ -2477,6 +2490,7 @@ void FreeTrainTrackReservation(const Train *consist)
 	assert(consist->IsFrontEngine());
 
 	const Train *moving_front = consist->GetMovingFront();
+	if (IsMetroTrainLocation(moving_front->GetRailLocation())) return;
 	TileIndex tile = moving_front->tile;
 	Trackdir td = moving_front->GetVehicleTrackdir();
 	bool free_tile = tile != moving_front->tile || !(IsRailStationTile(moving_front->tile) || IsTileType(moving_front->tile, TileType::TunnelBridge));
@@ -3134,6 +3148,38 @@ static inline bool CheckCompatibleRail(const Train *v, TileIndex tile, bool chec
 			(!check_railtype || !v->IsFrontEngine() || v->compatible_railtypes.Test(GetRailType(tile)));
 }
 
+/** Check ownership and rail type without treating projected underground XY as surface rail. */
+static bool CheckCompatibleRail(const Train *v, RailLocation location, bool check_railtype)
+{
+	if (location.layer == RailLayer::Surface) return CheckCompatibleRail(v, location.tile, check_railtype);
+	return GetMetroRailOwner(location) == v->owner &&
+			(!check_railtype || !v->IsFrontEngine() || v->compatible_railtypes.Test(GetMetroRailType(location)));
+}
+
+int Train::UpdateInclination(bool new_tile, bool update_delta)
+{
+	if (this->rail_layer == RailLayer::Surface) return GroundVehicleBase::UpdateInclination(new_tile, update_delta);
+
+	int old_z = this->z_pos;
+	RailLocation location = this->GetRailLocation();
+	this->z_pos = GetMetroRailZ(location, this->x_pos, this->y_pos);
+	if (new_tile) {
+		this->gv_flags.Reset({GroundVehicleFlag::GoingUp, GroundVehicleFlag::GoingDown});
+		if (MetroRailMaySlope(location)) {
+			DiagDirection dir = DirToDiagDir(this->GetMovingDirection());
+			auto [dx, dy] = TileIndexDiffCByDiagDir(dir);
+			int edge = TILE_SIZE - 1;
+			int x = (this->x_pos & ~TILE_UNIT_MASK) + (dx < 0 ? edge : 0);
+			int y = (this->y_pos & ~TILE_UNIT_MASK) + (dy < 0 ? edge : 0);
+			int start_z = GetMetroRailZ(location, x, y);
+			int end_z = GetMetroRailZ(location, x + dx * edge, y + dy * edge);
+			if (end_z != start_z) this->gv_flags.Set(end_z > start_z ? GroundVehicleFlag::GoingUp : GroundVehicleFlag::GoingDown);
+		}
+	}
+	this->UpdateViewport(true, update_delta);
+	return old_z;
+}
+
 /** Data structure for storing engine speed changes of an acceleration type. */
 struct AccelerationSlowdownParams {
 	uint8_t small_turn; ///< Speed change due to a small turn.
@@ -3194,7 +3240,7 @@ void Train::ReserveTrackUnderConsist() const
 			case TrackBits{Track::Depot}.base():
 				break;
 			default:
-				TryReserveRailTrack(u->tile, TrackBitsToTrack(u->track));
+				TryReserveRailTrack(u->GetRailLocation(), TrackBitsToTrack(u->track));
 				break;
 		}
 	}
@@ -3217,7 +3263,7 @@ uint Train::Crash(bool flooded)
 		if (!this->flags.Test(VehicleRailFlag::Stuck)) FreeTrainTrackReservation(this);
 		for (const Train *v = this; v != nullptr; v = v->Next()) {
 			ClearPathReservation(v, v->tile, v->GetVehicleTrackdir());
-			if (IsTileType(v->tile, TileType::TunnelBridge)) {
+			if (v->rail_layer == RailLayer::Surface && IsTileType(v->tile, TileType::TunnelBridge)) {
 				/* ClearPathReservation will not free the wormhole exit
 				 * if the train has just entered the wormhole. */
 				SetTunnelBridgeReservation(GetOtherTunnelBridgeEnd(v->tile), false);
@@ -3301,6 +3347,14 @@ static uint CheckTrainCollision(Vehicle *v, Train *moving_front)
 	/* Do not collide with our own wagons */
 	if (v->First() == moving_front->First()) return 0;
 
+	/* Different railways may share XY. At the portal boundary they meet physically. */
+	const Train *other = Train::From(v);
+	if (other->rail_layer != moving_front->rail_layer) {
+		DiagDirection dir = DiagdirBetweenTiles(moving_front->tile, other->tile);
+		if (!IsValidDiagDirection(dir) ||
+				MetroStep(moving_front->GetRailLocation(), dir) != other->GetRailLocation()) return 0;
+	}
+
 	int x_diff = v->x_pos - moving_front->x_pos;
 	int y_diff = v->y_pos - moving_front->y_pos;
 
@@ -3362,6 +3416,17 @@ static bool CheckTrainCollision(Train *moving_front)
 	return true;
 }
 
+/** Reserve experimental track for entry, including a reversing consist's own occupied track. */
+static bool ReserveMetroTrainEntry(const Train *consist, RailLocation location, Track track)
+{
+	if (TryReserveRailTrack(location, track, false)) return true;
+
+	return GetReservedTrackbits(location).Test(track) && HasVehicleOnTile(location.tile, [&](const Vehicle *vehicle) {
+		return vehicle->type == VehicleType::Train && vehicle->First() == consist &&
+				Train::From(vehicle)->GetRailLocation() == location && Train::From(vehicle)->track.Test(track);
+	});
+}
+
 /**
  * Move a vehicle chain one movement stop forwards.
  * @param v First vehicle to move.
@@ -3381,6 +3446,8 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 		bool update_signals_crossing = false; // will we update signals or crossing state?
 
 		GetNewVehiclePosResult gp = GetNewVehiclePos(v);
+		RailLocation old_rail = v->GetRailLocation();
+		RailLocation new_rail{gp.new_tile, old_rail.layer};
 		if (v->track != Track::Wormhole) {
 			/* Not inside tunnel */
 			if (gp.old_tile == gp.new_tile) {
@@ -3395,7 +3462,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 					/* Reverse when we are at the end of the track already, do not move to the new position */
 					if (v->IsMovingFront() && !TrainCheckIfLineEnds(v, reverse)) return false;
 
-					auto vets = VehicleEnterTile(v, gp.new_tile, gp.x, gp.y);
+					auto vets = old_rail.layer == RailLayer::Surface ? VehicleEnterTile(v, gp.new_tile, gp.x, gp.y) : VehicleEnterTileStates{};
 					if (vets.Test(VehicleEnterTileState::CannotEnter)) {
 						goto invalid_rail;
 					}
@@ -3410,17 +3477,23 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				/* Determine what direction we're entering the new tile from */
 				enterdir = DiagdirBetweenTiles(gp.old_tile, gp.new_tile);
 				assert(IsValidDiagDirection(enterdir));
+				if (HasMetroRail()) {
+					new_rail = MetroStep(old_rail, enterdir);
+					if (new_rail.tile != gp.new_tile) goto invalid_rail;
+				}
+				bool underground = new_rail.layer == RailLayer::Underground;
+				bool metro_move = underground || old_rail.layer == RailLayer::Underground;
 
 				/* Get the status of the tracks in the new tile and mask
 				 * away the bits that aren't reachable. */
-				TrackStatus ts = GetTileTrackStatus(gp.new_tile, TransportType::Rail, RoadTramType::Invalid, ReverseDiagDir(enterdir));
+				TrackStatus ts = GetMetroTrackStatus(new_rail, ReverseDiagDir(enterdir));
 				TrackdirBits reachable_trackdirs = DiagdirReachesTrackdirs(enterdir);
 
 				TrackdirBits trackdirbits = ts.trackdirs & reachable_trackdirs;
 				TrackBits red_signals = TrackdirBitsToTrackBits(ts.signals & reachable_trackdirs);
 
 				TrackBits bits = TrackdirBitsToTrackBits(trackdirbits);
-				if (Rail90DegTurnDisallowed(GetTileRailType(gp.old_tile), GetTileRailType(gp.new_tile)) && prev == nullptr) {
+				if (Rail90DegTurnDisallowed(GetMetroRailType(old_rail), GetMetroRailType(new_rail)) && prev == nullptr) {
 					/* We allow wagons to make 90 deg turns, because forbid_90_deg
 					 * can be switched on halfway a turn */
 					bits.Reset(TrackCrossesTracks(FindFirstTrack(v->track)));
@@ -3430,16 +3503,28 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 
 				/* Check if the new tile constrains tracks that are compatible
 				 * with the current train, if not, bail out. */
-				if (!CheckCompatibleRail(v->First(), gp.new_tile, v->IsMovingFront())) goto invalid_rail;
+				if (!CheckCompatibleRail(v->First(), new_rail, v->IsMovingFront())) goto invalid_rail;
 
 				TrackBits chosen_track;
 				if (v->IsMovingFront()) {
 					/* Currently the locomotive is active. Determine which one of the
 					 * available tracks to choose */
-					chosen_track = ChooseTrainTrack(first, gp.new_tile, enterdir, bits, false, nullptr, true);
-					assert(chosen_track.Any(bits | GetReservedTrackbits(gp.new_tile)));
+					if (metro_move) {
+						Track track = FindFirstTrack(bits);
+						if (bits.Count() != 1) {
+							if (first->dest_tile == INVALID_TILE) goto invalid_rail;
+							bool found = false;
+							track = YapfMetroChooseTrack(first->owner, first->compatible_railtypes, old_rail,
+									v->GetVehicleTrackdir(), {first->dest_tile}, found);
+							if (!found || !bits.Test(track)) goto invalid_rail;
+						}
+						chosen_track = TrackBits{track};
+					} else {
+						chosen_track = ChooseTrainTrack(first, gp.new_tile, enterdir, bits, false, nullptr, true);
+					}
+					assert(chosen_track.Any(bits | GetReservedTrackbits(new_rail)));
 
-					if (first->force_proceed != TFP_NONE && IsPlainRailTile(gp.new_tile) && HasSignals(gp.new_tile)) {
+					if (!underground && first->force_proceed != TFP_NONE && IsPlainRailTile(gp.new_tile) && HasSignals(gp.new_tile)) {
 						/* For each signal we find decrease the counter by one.
 						 * We start at two, so the first signal we pass decreases
 						 * this to one, then if we reach the next signal it is
@@ -3503,12 +3588,18 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 							return false;
 						}
 						goto reverse_train_direction;
+					} else if (metro_move) {
+						if (!ReserveMetroTrainEntry(first, new_rail, TrackBitsToTrack(chosen_track))) {
+							first->cur_speed = 0;
+							first->subspeed = 0;
+							return false;
+						}
 					} else {
 						TryReserveRailTrack(gp.new_tile, TrackBitsToTrack(chosen_track), false);
 					}
 				} else {
 					/* The wagon is active, simply follow the prev vehicle. */
-					if (prev->tile == gp.new_tile) {
+					if (prev->GetRailLocation() == new_rail) {
 						/* Choose the same track as prev */
 						if (prev->track == Track::Wormhole) {
 							/* Vehicles entering tunnels enter the wormhole earlier than for bridges.
@@ -3543,7 +3634,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				Direction chosen_dir = VehicleEnterTileCoordinates(gp, enterdir, TrackBitsToTrack(chosen_track));
 
 				/* Call the landscape function and tell it that the vehicle entered the tile */
-				auto vets = VehicleEnterTile(v, gp.new_tile, gp.x, gp.y);
+				auto vets = underground ? VehicleEnterTileStates{} : VehicleEnterTile(v, gp.new_tile, gp.x, gp.y);
 				if (vets.Test(VehicleEnterTileState::CannotEnter)) {
 					goto invalid_rail;
 				}
@@ -3551,7 +3642,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 				if (!vets.Test(VehicleEnterTileState::EnteredWormhole)) {
 					Track track = FindFirstTrack(chosen_track);
 					Trackdir tdir = TrackDirectionToTrackdir(track, chosen_dir);
-					if (v->IsMovingFront() && HasPbsSignalOnTrackdir(gp.new_tile, tdir)) {
+					if (!underground && v->IsMovingFront() && HasPbsSignalOnTrackdir(gp.new_tile, tdir)) {
 						SetSignalStateByTrackdir(gp.new_tile, tdir, SignalState::Red);
 						MarkTileDirtyByTile(gp.new_tile);
 					}
@@ -3560,8 +3651,9 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 					if (v->GetMovingNext() == nullptr) ClearPathReservation(v, v->tile, v->GetVehicleTrackdir());
 
 					v->tile = gp.new_tile;
+					v->rail_layer = new_rail.layer;
 
-					if (GetTileRailType(gp.new_tile) != GetTileRailType(gp.old_tile)) {
+					if (GetMetroRailType(new_rail) != GetMetroRailType(old_rail)) {
 						first->ConsistChanged(CCF_TRACK);
 					}
 
@@ -3636,7 +3728,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 		}
 
 		if (update_signals_crossing) {
-			if (v->IsMovingFront()) {
+			if (v->IsMovingFront() && v->rail_layer == RailLayer::Surface) {
 				if (TrainMovedChangeSignals(gp.new_tile, enterdir)) {
 					/* We are entering a block with PBS signals right now, but
 					 * not through a PBS signal. This means we don't have a
@@ -3656,7 +3748,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 
 			/* Signals can only change when the first
 			 * (above) or the last vehicle moves. */
-			if (v->GetMovingNext() == nullptr) {
+			if (v->GetMovingNext() == nullptr && old_rail.layer == RailLayer::Surface) {
 				TrainMovedChangeSignals(gp.old_tile, ReverseDiagDir(enterdir));
 				if (IsLevelCrossingTile(gp.old_tile)) UpdateLevelCrossing(gp.old_tile);
 			}
@@ -3916,6 +4008,7 @@ static bool TrainCanLeaveTile(const Train *moving_front)
 {
 	/* Exit if inside a tunnel/bridge or a depot */
 	if (moving_front->track == Track::Wormhole || moving_front->track == Track::Depot) return false;
+	if (moving_front->rail_layer == RailLayer::Underground) return true;
 
 	TileIndex tile = moving_front->tile;
 
@@ -3951,6 +4044,7 @@ static TileIndex TrainApproachingCrossingTile(const Train *moving_front)
 
 	DiagDirection dir = VehicleExitDir(moving_front->GetMovingDirection(), moving_front->track);
 	TileIndex tile = moving_front->tile + TileOffsByDiagDir(dir);
+	if (HasMetroRail() && MetroStep(moving_front->GetRailLocation(), dir) != RailLocation{tile}) return INVALID_TILE;
 
 	/* not a crossing || wrong axis || unusable rail (wrong type or owner) */
 	if (!IsLevelCrossingTile(tile) || DiagDirToAxis(dir) == GetCrossingRoadAxis(tile) ||
@@ -3989,10 +4083,11 @@ static bool TrainCheckIfLineEnds(Train *moving_front, bool reverse)
 	/* Determine the non-diagonal direction in which we will exit this tile */
 	DiagDirection dir = VehicleExitDir(moving_front->GetMovingDirection(), moving_front->track);
 	/* Calculate next tile */
-	TileIndex tile = moving_front->tile + TileOffsByDiagDir(dir);
+	RailLocation current = moving_front->GetRailLocation();
+	RailLocation next = HasMetroRail() ? MetroStep(current, dir) : RailLocation{moving_front->tile + TileOffsByDiagDir(dir)};
 
 	/* Determine the track status on the next tile */
-	TrackStatus ts = GetTileTrackStatus(tile, TransportType::Rail, RoadTramType::Invalid, ReverseDiagDir(dir));
+	TrackStatus ts = GetMetroTrackStatus(next, ReverseDiagDir(dir));
 	TrackdirBits reachable_trackdirs = DiagdirReachesTrackdirs(dir);
 
 	TrackdirBits trackdirbits = ts.trackdirs & reachable_trackdirs;
@@ -4002,12 +4097,12 @@ static bool TrainCheckIfLineEnds(Train *moving_front, bool reverse)
 
 	/* mask unreachable track bits if we are forbidden to do 90deg turns */
 	TrackBits bits = TrackdirBitsToTrackBits(trackdirbits);
-	if (Rail90DegTurnDisallowed(GetTileRailType(moving_front->tile), GetTileRailType(tile))) {
+	if (Rail90DegTurnDisallowed(GetMetroRailType(current), GetMetroRailType(next))) {
 		bits.Reset(TrackCrossesTracks(FindFirstTrack(moving_front->track)));
 	}
 
 	/* no suitable trackbits at all || unusable rail (wrong type or owner) */
-	if (bits.None() || !CheckCompatibleRail(consist, tile, true)) {
+	if (bits.None() || !CheckCompatibleRail(consist, next, true)) {
 		return TrainApproachingLineEnd(moving_front, false, reverse);
 	}
 
@@ -4015,7 +4110,7 @@ static bool TrainCheckIfLineEnds(Train *moving_front, bool reverse)
 	if (trackdirbits.Any(red_signals)) return TrainApproachingLineEnd(moving_front, true, reverse);
 
 	/* approaching a rail/road crossing? then make it red */
-	if (IsLevelCrossingTile(tile)) MaybeBarCrossingWithSound(tile);
+	if (next.layer == RailLayer::Surface && IsLevelCrossingTile(next.tile)) MaybeBarCrossingWithSound(next.tile);
 
 	return true;
 }

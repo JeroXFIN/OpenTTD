@@ -10,12 +10,16 @@
 #ifndef YAPF_H
 #define YAPF_H
 
+#include "../../company_type.h"
 #include "../../direction_type.h"
+#include "../../rail_type.h"
 #include "../../track_type.h"
 #include "../../vehicle_type.h"
 #include "../../ship.h"
 #include "../../roadveh.h"
 #include "../pathfinder_type.h"
+
+struct RailLocation;
 
 /**
  * Finds the best path for given ship using YAPF.
@@ -60,6 +64,13 @@ Trackdir YapfRoadVehicleChooseTrack(const RoadVehicle *v, TileIndex tile, DiagDi
  * @return         the best track for next turn
  */
 Track YapfTrainChooseTrack(const Train *v, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found, bool reserve_track, struct PBSTileInfo *target, TileIndex *dest);
+
+/**
+ * Find a route to an exact rail location through surface and metro tracks.
+ * @return The first successor's track, the origin track for a zero-length route,
+ *         or Track::Invalid if a path was not found.
+ */
+Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin, Trackdir origin_trackdir, RailLocation destination, bool &path_found);
 
 /**
  * Used when user sends road vehicle to the nearest depot or if road vehicle needs servicing using YAPF.

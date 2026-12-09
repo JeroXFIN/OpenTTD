@@ -568,6 +568,7 @@ CommandCost EnsureNoVehicleOnGround(TileIndex tile)
 	 */
 	for (const Vehicle *v : VehiclesOnTile(tile)) {
 		if (v->type == VehicleType::Disaster || (v->type == VehicleType::Aircraft && v->subtype == AIR_SHADOW)) continue;
+		if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
 		if (v->z_pos > z) continue;
 
 		return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY + to_underlying(v->type));
@@ -591,6 +592,7 @@ CommandCost TunnelBridgeIsFree(TileIndex tile, TileIndex endtile, const Vehicle 
 		 */
 		for (const Vehicle *v : VehiclesOnTile(t)) {
 			if (v->type != VehicleType::Train && v->type != VehicleType::Road && v->type != VehicleType::Ship) continue;
+			if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
 			if (v == ignore) continue;
 			return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY + to_underlying(v->type));
 		}
@@ -616,6 +618,7 @@ CommandCost EnsureNoTrainOnTrackBits(TileIndex tile, TrackBits track_bits)
 		if (v->type != VehicleType::Train) continue;
 
 		const Train *t = Train::From(v);
+		if (t->rail_layer == RailLayer::Underground) continue;
 		if ((t->track != track_bits) && !TracksOverlap(t->track | track_bits)) continue;
 
 		return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY + to_underlying(v->type));

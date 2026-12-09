@@ -17,6 +17,7 @@
 #include "rail.h"
 #include "engine_base.h"
 #include "rail_map.h"
+#include "metro_rail.h"
 #include "ground_vehicle.hpp"
 
 struct Train;
@@ -108,7 +109,12 @@ struct Train final : public GroundVehicle<Train, VehicleType::Train> {
 	RailTypes railtypes{}; ///< On which rail types the train can run.
 
 	TrackBits track{}; ///< On which track the train currently is.
+	RailLayer rail_layer = RailLayer::Surface; ///< Rail layer occupied by this vehicle part.
 	TrainForceProceeding force_proceed{}; ///< How the train should behave when it encounters next obstacle.
+
+	RailLocation GetRailLocation() const { return {this->tile, this->rail_layer}; }
+	RailType GetCurrentRailType() const { return this->rail_layer == RailLayer::Surface ? GetRailType(this->tile) : GetMetroRailType(this->GetRailLocation()); }
+	int UpdateInclination(bool new_tile, bool update_delta);
 
 	/** Create new Train object. @copydoc GroundVehicle::GroundVehicle */
 	Train(VehicleID index) : GroundVehicleBase(index) {}
@@ -193,7 +199,7 @@ struct Train final : public GroundVehicle<Train, VehicleType::Train> {
 	 */
 	inline VehicleAccelerationModel GetAccelerationType() const
 	{
-		return GetRailTypeInfo(GetRailType(this->tile))->acceleration_type;
+		return GetRailTypeInfo(this->GetCurrentRailType())->acceleration_type;
 	}
 
 protected: // These functions should not be called outside acceleration code.
@@ -205,7 +211,7 @@ protected: // These functions should not be called outside acceleration code.
 	inline uint16_t GetPower() const
 	{
 		/* Power is not added for articulated parts */
-		if (!this->IsArticulatedPart() && HasPowerOnRail(this->railtypes, GetRailType(this->tile))) {
+		if (!this->IsArticulatedPart() && HasPowerOnRail(this->railtypes, this->GetCurrentRailType())) {
 			uint16_t power = GetVehicleProperty(this, PROP_TRAIN_POWER, RailVehInfo(this->engine_type)->power);
 			/* Halve power for multiheaded parts */
 			if (this->IsMultiheaded()) power /= 2;
@@ -222,7 +228,7 @@ protected: // These functions should not be called outside acceleration code.
 	inline uint16_t GetPoweredPartPower() const
 	{
 		/* For powered wagons the engine defines the type of engine (i.e. railtype) */
-		if (this->flags.Test(VehicleRailFlag::PoweredWagon) && HasPowerOnRail(this->railtypes, GetRailType(this->tile))) {
+		if (this->flags.Test(VehicleRailFlag::PoweredWagon) && HasPowerOnRail(this->railtypes, this->GetCurrentRailType())) {
 			return RailVehInfo(this->gcache.first_engine)->pow_wag_power;
 		}
 
@@ -329,7 +335,7 @@ protected: // These functions should not be called outside acceleration code.
 	 */
 	inline uint16_t GetMaxTrackSpeed() const
 	{
-		return GetRailTypeInfo(GetRailType(this->tile))->max_speed;
+		return GetRailTypeInfo(this->GetCurrentRailType())->max_speed;
 	}
 
 	/**

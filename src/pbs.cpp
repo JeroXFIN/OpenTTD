@@ -8,6 +8,7 @@
 /** @file pbs.cpp PBS support routines. */
 
 #include "stdafx.h"
+#include "metro_rail.h"
 #include "viewport_func.h"
 #include "vehicle_func.h"
 #include "newgrf_station.h"
@@ -45,6 +46,14 @@ TrackBits GetReservedTrackbits(TileIndex t)
 			break;
 	}
 	return {};
+}
+
+/** Get the reservation on the specified railway layer. */
+TrackBits GetReservedTrackbits(RailLocation location)
+{
+	if (!IsValidTile(location.tile)) return {};
+	if (location.layer == RailLayer::Surface) return GetReservedTrackbits(location.tile);
+	return GetMetroTrackReservation(location.tile);
 }
 
 /**
@@ -186,6 +195,34 @@ void UnreserveRailTrack(TileIndex tile, Track t)
 	}
 }
 
+/** Reserve one track with the normal overlap rules on the specified railway layer. */
+bool TryReserveRailTrack(RailLocation location, Track track, bool trigger_stations)
+{
+	if (!IsValidTrack(track) || !GetMetroTrackBits(location).Test(track)) return false;
+	if (location.layer == RailLayer::Surface) return TryReserveRailTrack(location.tile, track, trigger_stations);
+
+	TrackBits reserved = GetMetroTrackReservation(location.tile);
+	if (TrackOverlapsTracks(reserved, track)) return false;
+
+	reserved.Set(track);
+	SetMetroTrackReservation(location.tile, reserved);
+	return true;
+}
+
+/** Release a track on the specified railway layer. */
+void UnreserveRailTrack(RailLocation location, Track track)
+{
+	if (!IsValidTrack(track) || !GetMetroTrackBits(location).Test(track)) return;
+	if (location.layer == RailLayer::Surface) {
+		UnreserveRailTrack(location.tile, track);
+		return;
+	}
+
+	TrackBits reserved = GetMetroTrackReservation(location.tile);
+	reserved.Reset(track);
+	SetMetroTrackReservation(location.tile, reserved);
+}
+
 
 /**
  * Follow a reservation starting from a specific tile to the end.
@@ -282,6 +319,7 @@ static void CheckTrainsOnTrack(FindTrainOnTrackInfo &info, TileIndex tile)
 		if (v->type != VehicleType::Train || v->vehstatus.Test(VehState::Crashed)) continue;
 
 		Train *t = Train::From(v);
+		if (t->rail_layer == RailLayer::Underground) continue;
 		if (t->track == Track::Wormhole || t->track.Test(TrackdirToTrack(info.res.trackdir))) {
 			t = t->First();
 
