@@ -3819,11 +3819,21 @@ static void DeleteLastWagon(Train *v)
 
 	/* 'v' shouldn't be accessed after it has been deleted */
 	TrackBits trackbits = v->track;
+	RailLocation location = v->GetRailLocation();
 	TileIndex tile = v->tile;
 	Owner owner = v->owner;
 
 	delete v;
 	v = nullptr; // make sure nobody will try to read 'v' anymore
+
+	if (location.layer == RailLayer::Underground) {
+		Track track = TrackBitsToTrack(trackbits);
+		if (!HasVehicleOnTile(tile, [&](const Vehicle *remaining) {
+			return IsTrain(remaining) && Train::From(remaining)->rail_layer == RailLayer::Underground &&
+					Train::From(remaining)->track.Test(track);
+		})) UnreserveRailTrack(location, track);
+		return;
+	}
 
 	if (trackbits == Track::Wormhole) {
 		/* Vehicle is inside a wormhole, v->track contains no useful value then. */
@@ -3838,6 +3848,7 @@ static void DeleteLastWagon(Train *v)
 		TrackBits remaining_trackbits{};
 		for (const Vehicle *u : VehiclesOnTile(tile)) {
 			if (u->type != VehicleType::Train || !u->vehstatus.Test(VehState::Crashed)) continue;
+			if (Train::From(u)->rail_layer == RailLayer::Underground) continue;
 			TrackBits train_tbits = Train::From(u)->track;
 			if (train_tbits == Track::Wormhole) {
 				/* Vehicle is inside a wormhole, u->track contains no useful value then. */
