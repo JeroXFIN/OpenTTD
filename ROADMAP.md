@@ -76,6 +76,8 @@ Add stock path signal construction and rendering data for metro cells. Route PBS
 
 ## M4. Make underground passenger stations operational
 
+The `metro/m4-stations` branch adds native station construction and scheduled passenger service across the underground layer. [M4 report](M4_REPORT.md)
+
 Allocate normal station IDs for separate metro stations. Add layer-aware platform membership and train stop checks. Feed the projected platform footprint into station spread and catchment, including updates when houses are built later. Use existing station orders, cargo acceptance, waiting lists, loading, unloading and payment. Wire facility and ownership changes into the normal station lifecycle. [Station commands](src/station_cmd.cpp) · [Station spread and catchment](src/station.cpp) · [Station stop positioning](src/train_cmd.cpp) · [Loading and payment](src/economy.cpp)
 
 ### Acceptance
