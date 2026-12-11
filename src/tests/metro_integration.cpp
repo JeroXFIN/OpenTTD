@@ -103,7 +103,7 @@ struct MetroFixture {
 		for (uint x = 16; x <= 25; x++) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
 		MakeMetroPortalHillside(TrackTile(12), DiagDirection::SW);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12), DiagDirection::SW).Succeeded());
-		for (uint x = raised_portal ? 15 : 14; x <= 25; x++) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), Track::X).Succeeded());
+		for (uint x = raised_portal ? 15 : 14; x <= 25; x++) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), RAILTYPE_RAIL, Track::X).Succeeded());
 	}
 
 	~MetroFixture()
@@ -302,7 +302,7 @@ TEST_CASE("A legacy rail tunnel keeps its travel time with metro track present",
 	MakeRailTunnel(TrackTile(15), METRO_OWNER, DiagDirection::NE, RAILTYPE_RAIL);
 	SECTION("Without metro track") {}
 	SECTION("With independent metro track under the tunnel") {
-		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), Track::X).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), RAILTYPE_RAIL, Track::X).Succeeded());
 	}
 	Train *train = BuildConsist();
 	_settings_game.pf.path_backoff_interval = 255;
@@ -347,7 +347,7 @@ struct DepotRouteFixture : MetroFixture {
 		_settings_game.pf.yapf.max_search_nodes = 10000;
 
 		auto underground = [](TileIndex tile, Track track) {
-			REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, tile, track).Succeeded());
+			REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, tile, RAILTYPE_RAIL, track).Succeeded());
 		};
 		underground(this->entry_curve, this->branch);
 		underground(TileXY(18, ROW + 1), Track::Y);
@@ -648,7 +648,7 @@ TEST_CASE("A legacy rail bridge keeps the same travel time with metro track pres
 	for (uint x = 11; x < 15; ++x) SetBridgeMiddle(TrackTile(x), Axis::X);
 	SECTION("Without metro rail") {}
 	SECTION("With metro rail below the bridge") {
-		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), Track::X).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(11), RAILTYPE_RAIL, Track::X).Succeeded());
 	}
 	Train *train = BuildConsist();
 	bool used_wormhole = false;
@@ -683,7 +683,7 @@ TEST_CASE("Contested metro junction reservations roll back and the waiting train
 	DepotRouteFixture fixture;
 	Track other_branch = FindCurve(DiagDirection::NE, DiagDirection::SE);
 	RailLocation junction_location{fixture.entry_curve, RailLayer::Underground};
-	REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, fixture.entry_curve, other_branch).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, fixture.entry_curve, RAILTYPE_RAIL, other_branch).Succeeded());
 
 	const RailLocation west_signal = Underground(16);
 	const RailLocation east_signal = Underground(20);
@@ -850,7 +850,7 @@ TEST_CASE("Connected surface block signals observe underground occupancy without
 	REQUIRE(IsRailSignalGreen(connected, Trackdir::X_SW));
 	REQUIRE(IsRailSignalGreen(independent, Trackdir::X_SW));
 
-	for (uint x : {8, 9}) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), Track::X).Succeeded());
+	for (uint x : {8, 9}) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), RAILTYPE_RAIL, Track::X).Succeeded());
 	Train *detached = AssembleConsist(TileXY(5, 7), DiagDirection::SW, 0);
 	PlaceMovingEngine(detached, Underground(8), 14);
 	for (int i = 0; i < 60 && detached->tile == TrackTile(8); ++i) CallVehicleTicks();
@@ -965,7 +965,7 @@ struct PassengerFixture : MetroFixture {
 	StationID BuildPlatform(uint x, uint8_t length)
 	{
 		TileIndex tile = TrackTile(x);
-		REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, tile, Axis::X, length).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, tile, RAILTYPE_RAIL, Axis::X, length).Succeeded());
 		const StationID station = GetRailStationAt(Underground(x));
 		REQUIRE(Station::IsValidID(station));
 		return station;
@@ -1140,7 +1140,7 @@ TEST_CASE("Projected catchment tracks new houses and station demolition", "[metr
 	PassengerFixture fixture;
 	_settings_game.station.modified_catchment = GENERATE(false, true);
 	const auto start_tiles = Company::Get(METRO_OWNER)->infrastructure.station;
-	const auto quote = Command<Commands::BuildMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), Axis::X, 1);
+	const auto quote = Command<Commands::BuildMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), RAILTYPE_RAIL, Axis::X, 1);
 	REQUIRE(quote.Succeeded());
 	CHECK(Station::GetNumItems() == 0);
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles);
@@ -1184,7 +1184,7 @@ TEST_CASE("Metro platform ownership and station infrastructure survive company t
 	StationID id = fixture.BuildPlatform(15, 2);
 	const TileIndex fresh = TileXY(32, ROW + 8);
 	const TileIndex fresh_end = TileXY(32, ROW + 9);
-	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, fresh, Axis::Y, 2).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, fresh, RAILTYPE_RAIL, Axis::Y, 2).Succeeded());
 	RailLocation fresh_rail{fresh_end, RailLayer::Underground};
 	CHECK(GetRailPlatformLength(fresh_rail) == 2);
 	CHECK(GetMetroTrackBits(fresh_rail) == Track::Y);
@@ -1353,4 +1353,50 @@ TEST_CASE("Dragging places and removes underground signals at the chosen spacing
 	/* Autofill follows the track to its end in the dragged direction. */
 	REQUIRE(Command<Commands::RemoveMetroSignalLong>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(16), Track::X, true).Succeeded());
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 0);
+}
+
+TEST_CASE("Underground track takes every rail type and converts like surface track", "[metro]")
+{
+	MetroFixture fixture;
+	Company *company = Company::Get(METRO_OWNER);
+	company->avail_railtypes = RailTypes{RAILTYPE_RAIL, RAILTYPE_ELECTRIC, RAILTYPE_MONO, RAILTYPE_MAGLEV};
+
+	/* Each rail type can be laid underground and is counted under its own type. */
+	for (RailType rt : {RAILTYPE_ELECTRIC, RAILTYPE_MONO, RAILTYPE_MAGLEV}) {
+		const TileIndex tile = TileXY(30 + to_underlying(rt), ROW + 4);
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, tile, rt, Track::X).Succeeded());
+		CHECK(GetMetroRailType({tile, RailLayer::Underground}) == rt);
+		CHECK(company->infrastructure.rail[rt] == 1);
+	}
+
+	/* Incompatible types cannot share a cell, while electric track upgrades a plain rail cell. */
+	CHECK(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(20), RAILTYPE_MONO, Track::Y).Failed());
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(21), RAILTYPE_ELECTRIC, Track::Y).Succeeded());
+	CHECK(GetMetroRailType(Underground(21)) == RAILTYPE_ELECTRIC);
+	CHECK(company->infrastructure.rail[RAILTYPE_ELECTRIC] == 1 + 4);
+
+	/* Converting an area changes every underground cell in it, and leaves the surface alone. */
+	REQUIRE(Command<Commands::ConvertMetroRail>::Do(DoCommandFlag::Execute, TrackTile(25), TrackTile(14), RAILTYPE_MAGLEV, false).Succeeded());
+	for (uint x = 14; x <= 25; ++x) CHECK(GetMetroRailType(Underground(x)) == RAILTYPE_MAGLEV);
+	CHECK(GetRailType(TrackTile(20)) == RAILTYPE_RAIL);
+	CHECK(company->infrastructure.rail[RAILTYPE_ELECTRIC] == 1);
+	/* Its own cell, eleven plain cells, and the crossing cell, which counts four pieces. */
+	CHECK(company->infrastructure.rail[RAILTYPE_MAGLEV] == 1 + 11 + 4);
+	CHECK(Command<Commands::ConvertMetroRail>::Do(DoCommandFlag::Execute, TrackTile(25), TrackTile(14), RAILTYPE_MAGLEV, false).Failed());
+
+	/* Converting a portal head on the surface converts its ramp with it, and a portal takes its head's type. */
+	const MetroPortal *portal = GetMetroPortalAt(TrackTile(12));
+	REQUIRE(portal != nullptr);
+	REQUIRE(Command<Commands::ConvertRail>::Do(DoCommandFlag::Execute, TrackTile(12), TrackTile(12), RAILTYPE_ELECTRIC, false).Succeeded());
+	CHECK(GetRailType(TrackTile(12)) == RAILTYPE_ELECTRIC);
+	CHECK(GetMetroRailType({portal->underground, RailLayer::Underground}) == RAILTYPE_ELECTRIC);
+	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12)).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12), DiagDirection::SW).Succeeded());
+	CHECK(GetMetroRailType({GetMetroPortalAt(TrackTile(12))->underground, RailLayer::Underground}) == RAILTYPE_ELECTRIC);
+
+	/* A train underground uses the rail type of the cell it is on. */
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(20), 8);
+	CHECK(train->GetCurrentRailType() == RAILTYPE_MAGLEV);
+	CHECK(train->GetLayerRailType() == RAILTYPE_MAGLEV);
 }

@@ -64,7 +64,7 @@ void SetRailSignalGreen(RailLocation location, Trackdir direction, bool green);
 StationID GetRailStationAt(RailLocation location);
 uint GetRailPlatformLength(RailLocation location, DiagDirection direction = DiagDirection::Invalid);
 
-CommandCost CheckMetroPlatformTile(TileIndex tile, Track track);
+CommandCost CheckMetroPlatformTile(TileIndex tile, RailType railtype, Track track);
 void SetMetroPlatformTile(TileIndex tile, StationID station);
 
 TrackBits GetMetroTrackReservation(TileIndex tile);

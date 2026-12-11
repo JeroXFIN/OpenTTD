@@ -12,6 +12,7 @@
 
 #include "tile_type.h"
 #include "track_type.h"
+#include "rail_type.h"
 #include "vehicle_type.h"
 #include "window_type.h"
 
@@ -30,10 +31,11 @@ void DrawMetroSurfaceTile(const TileInfo *ti);
 bool IsVehicleHiddenInCurrentView(const Vehicle *v);
 
 /* Underground construction from the rail toolbar, used while the metro view is active. */
-void PlaceMetroTrack(TileIndex start, TileIndex end, Track track, bool remove);
+void PlaceMetroTrack(TileIndex start, TileIndex end, RailType railtype, Track track, bool remove);
 void PlaceMetroDemolish(TileIndex start, TileIndex end, Track track);
 void PlaceMetroPortal(TileIndex tile, bool remove);
-void PlaceMetroStation(TileIndex start, TileIndex end, bool remove);
+void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool remove);
+void PlaceMetroConvertRail(TileIndex start, TileIndex end, RailType railtype, bool diagonal);
 
 Window *ShowMetroToolbar();
 

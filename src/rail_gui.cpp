@@ -422,7 +422,7 @@ static void HandleAutodirPlacement()
 	Track trackstat = static_cast<Track>( _thd.drawstyle & HT_DIR_MASK); // 0..5
 
 	if (IsMetroViewActive()) {
-		PlaceMetroTrack(TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y), trackstat, _remove_button_clicked);
+		PlaceMetroTrack(TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y), _cur_railtype, trackstat, _remove_button_clicked);
 		return;
 	}
 
@@ -581,7 +581,7 @@ struct BuildRailToolbarWindow : Window {
 
 	/** Widgets that only build on the surface. */
 	static inline const std::initializer_list<WidgetID> surface_only_widgets = {
-		WID_RAT_BUILD_DEPOT, WID_RAT_BUILD_WAYPOINT, WID_RAT_BUILD_BRIDGE, WID_RAT_CONVERT_RAIL,
+		WID_RAT_BUILD_DEPOT, WID_RAT_BUILD_WAYPOINT, WID_RAT_BUILD_BRIDGE,
 	};
 
 	/**
@@ -882,11 +882,15 @@ struct BuildRailToolbarWindow : Window {
 
 				case DDSP_BUILD_STATION:
 				case DDSP_REMOVE_STATION:
-					PlaceMetroStation(start_tile, end_tile, _remove_button_clicked);
+					PlaceMetroStation(start_tile, end_tile, _cur_railtype, _remove_button_clicked);
 					break;
 
 				case DDSP_BUILD_SIGNALS:
 					HandleAutoSignalPlacement();
+					break;
+
+				case DDSP_CONVERT_RAIL:
+					PlaceMetroConvertRail(start_tile, end_tile, _cur_railtype, IsCtrlPressed());
 					break;
 
 				default: break;

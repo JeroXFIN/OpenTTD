@@ -116,6 +116,8 @@ struct Train final : public GroundVehicle<Train, VehicleType::Train> {
 
 	RailLocation GetRailLocation() const { return {this->tile, this->rail_layer}; }
 	RailType GetCurrentRailType() const { return this->rail_layer == RailLayer::Surface ? GetRailType(this->tile) : GetMetroRailType(this->GetRailLocation()); }
+	/** Rail type under this vehicle on either layer, or INVALID_RAILTYPE where there is no rail, as GetTileRailType gives it. */
+	RailType GetLayerRailType() const { return this->rail_layer == RailLayer::Surface ? GetTileRailType(this->tile) : GetMetroRailType(this->GetRailLocation()); }
 	int UpdateInclination(bool new_tile, bool update_delta);
 
 	/** Create new Train object. @copydoc GroundVehicle::GroundVehicle */

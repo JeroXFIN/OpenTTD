@@ -104,21 +104,21 @@ TEST_CASE("Metro construction prices and counts track pieces without changing th
 	for (TileIndex tile : tiles) {
 		const auto surface = SurfaceFields(tile);
 		const auto [money, units, count] = Ledger();
-		auto estimate = Command<Commands::BuildMetroTrack>::Do(Quote, tile, Track::X);
+		auto estimate = Command<Commands::BuildMetroTrack>::Do(Quote, tile, RAILTYPE_RAIL, Track::X);
 		REQUIRE(estimate.Succeeded());
 		CHECK(estimate.GetCost() > 0);
 		CHECK(Ledger() == std::tuple{money, units, count});
 		CHECK(SurfaceFields(tile) == surface);
-		REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, tile, Track::X).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, tile, RAILTYPE_RAIL, Track::X).Succeeded());
 		CHECK(Ledger() == std::tuple{money - estimate.GetCost(), units + 1, count + 1});
-		REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, tile, Track::Upper).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, tile, RAILTYPE_RAIL, Track::Upper).Succeeded());
 		CHECK(SurfaceFields(tile) == surface);
 		CHECK(GetMetroTrackBits({tile, RailLayer::Underground}) == (TrackBits{Track::X, Track::Upper}));
 		CHECK(Company::Get(_current_company)->infrastructure.rail[RAILTYPE_RAIL] == units + 4);
 		const auto junction = Ledger();
 		REQUIRE(TryReserveRailTrack(RailLocation{tile, RailLayer::Underground}, Track::X));
 		CHECK(Command<Commands::RemoveMetroTrack>::Do(Execute, tile, Track::X).Failed());
-		CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, tile, Track::Y).Failed());
+		CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, tile, RAILTYPE_RAIL, Track::Y).Failed());
 		CHECK(Ledger() == junction);
 		CHECK(GetMetroTrackReservation(tile).Test(Track::X));
 		UnreserveRailTrack(RailLocation{tile, RailLayer::Underground}, Track::X);
@@ -138,12 +138,12 @@ TEST_CASE("Metro construction prices and counts track pieces without changing th
 	const auto dry = Ledger();
 	TileIndex water = TileXY(41, 20);
 	MakeSea(water);
-	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, water, Track::X).Failed());
+	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, water, RAILTYPE_RAIL, Track::X).Failed());
 	CHECK(Ledger() == dry);
 	auto *company = Company::Get(_current_company);
 	company->money = 0;
 	const auto before = Ledger();
-	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, tiles[0], Track::X).Failed());
+	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, tiles[0], RAILTYPE_RAIL, Track::X).Failed());
 	CHECK(Ledger() == before);
 }
 
@@ -175,7 +175,6 @@ TEST_CASE("Metro portal protects its footprint until safe demolition", "[metro]"
 	const auto built = Ledger();
 	CHECK(Command<Commands::LandscapeClear>::Do(Execute, ramp).Failed());
 	CHECK(Command<Commands::RemoveRail>::Do(Execute, head, Track::X).Failed());
-	CHECK(Command<Commands::ConvertRail>::Do(Execute, head, head, RAILTYPE_ELECTRIC, false).Failed());
 	CHECK(std::get<0>(Command<Commands::TerraformLand>::Do(Execute, TileXY(22, 20), SLOPE_N, false)).Failed());
 	REQUIRE(TryReserveRailTrack(RailLocation{ramp, RailLayer::Underground}, Track::X));
 	CHECK(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Failed());
@@ -279,7 +278,7 @@ TEST_CASE("Metro portal works at any height with one ramp tile per level", "[met
 	CHECK(IsMetroPortalFootprint(TileXY(11, 20)));
 	CHECK_FALSE(IsMetroPortalFootprint(TileXY(13, 20)));
 	CHECK(IsMetroRampOrPortal(TileXY(13, 20)));
-	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, TileXY(13, 20), Track::Y).Failed());
+	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, TileXY(13, 20), RAILTYPE_RAIL, Track::Y).Failed());
 	CHECK(Command<Commands::LandscapeClear>::Do(Quote, TileXY(13, 20)).Succeeded());
 	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Succeeded());
 	CHECK(CountMetroTrackCells() == 0);
@@ -292,7 +291,7 @@ TEST_CASE("Metro storage stays sparse on different maps and rejects border comma
 		Map::Allocate(side, side);
 		CHECK(CountMetroTrackCells() == 0);
 		for (uint i = 10; i < 20; i++) {
-			REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, TileXY(i, 10), Track::X).Succeeded());
+			REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, TileXY(i, 10), RAILTYPE_RAIL, Track::X).Succeeded());
 		}
 		CHECK(CountMetroTrackCells() == 10);
 	}
@@ -302,7 +301,7 @@ TEST_CASE("Metro storage stays sparse on different maps and rejects border comma
 		InitializeLandscape();
 		auto before = Ledger();
 		for (TileIndex bad : {TileXY(0, 16), TileXY(16, 0), TileXY(63, 49), TileXY(45, 127), INVALID_TILE}) {
-			CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, bad, Track::X).Failed());
+			CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, bad, RAILTYPE_RAIL, Track::X).Failed());
 		}
 		TileIndex head = TileXY(1, 40);
 		MakeRailNormal(head, _current_company, Track::X, RAILTYPE_RAIL);
@@ -322,12 +321,12 @@ TEST_CASE("Metro infrastructure transfers, recounts and clears with ordinary com
 	MakeMetroPortalHillside(head, DiagDirection::SW);
 	Company::Get(old_owner)->infrastructure.rail[RAILTYPE_RAIL] = 1;
 	REQUIRE(Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW).Succeeded());
-	REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, track, Track::X).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, track, RAILTYPE_RAIL, Track::X).Succeeded());
 	const auto original = Ledger();
 	_current_company = new_owner;
 	const auto other = Ledger();
 	CHECK(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Failed());
-	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, track, Track::Y).Failed());
+	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, track, RAILTYPE_RAIL, Track::Y).Failed());
 	CHECK(Ledger() == other);
 	_current_company = old_owner;
 	CHECK(Ledger() == original);

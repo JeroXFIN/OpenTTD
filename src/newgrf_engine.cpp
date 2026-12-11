@@ -567,7 +567,7 @@ static uint32_t VehicleGetVariable(Vehicle *v, const VehicleScopeResolver *objec
 		case 0x4A:
 			switch (v->type) {
 				case VehicleType::Train: {
-					RailType rt = GetTileRailType(v->tile);
+					RailType rt = Train::From(v)->GetLayerRailType();
 					const RailTypeInfo *rti = GetRailTypeInfo(rt);
 					return (rti->flags.Test(RailTypeFlag::Catenary) ? 0x200 : 0) |
 						(HasPowerOnRail(Train::From(v)->railtypes, rt) ? 0x100 : 0) |
@@ -680,7 +680,7 @@ static uint32_t VehicleGetVariable(Vehicle *v, const VehicleScopeResolver *objec
 				case VehicleType::Train: {
 					RailType param_type = GetRailTypeTranslation(parameter, object->ro.grffile);
 					if (param_type == INVALID_RAILTYPE) return 0x00;
-					RailType tile_type = GetTileRailType(v->tile);
+					RailType tile_type = Train::From(v)->GetLayerRailType();
 					if (tile_type == param_type) return 0x0F;
 					return (HasPowerOnRail(param_type, tile_type) ? 0x04 : 0x00) |
 							(IsCompatibleRail(param_type, tile_type) ? 0x02 : 0x00) |
@@ -717,7 +717,8 @@ static uint32_t VehicleGetVariable(Vehicle *v, const VehicleScopeResolver *objec
 
 		case 0x65:
 			if (v->type == VehicleType::Train) {
-				RailType rt = GetRailType(v->tile);
+				RailType rt = Train::From(v)->GetLayerRailType();
+				if (rt == INVALID_RAILTYPE) return 0;
 				return GetBadgeVariableResult(*object->ro.grffile, GetRailTypeInfo(rt)->badges, parameter);
 			}
 			if (v->type == VehicleType::Road) {
@@ -736,7 +737,7 @@ static uint32_t VehicleGetVariable(Vehicle *v, const VehicleScopeResolver *objec
 				const Train *t = Train::From(v);
 				bool is_powered_wagon = t->flags.Test(VehicleRailFlag::PoweredWagon);
 				const Train *u = is_powered_wagon ? t->First() : t; // for powered wagons the engine defines the type of engine (i.e. railtype)
-				RailType railtype = GetRailType(v->tile);
+				RailType railtype = t->GetLayerRailType();
 				bool powered = t->IsEngine() || is_powered_wagon;
 				bool has_power = HasPowerOnRail(u->railtypes, railtype);
 

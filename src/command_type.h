@@ -392,6 +392,7 @@ enum class Commands : uint8_t {
 	RemoveMetroTrackLong,
 	BuildMetroSignalLong,
 	RemoveMetroSignalLong,
+	ConvertMetroRail,
 
 	End, ///< @important Must ALWAYS be on the end of this list!! (period)
 };

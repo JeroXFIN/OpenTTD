@@ -50,6 +50,7 @@
 #include "metro_cmd.h"
 #include "metro_gui.h"
 #include "metro_rail_internal.h"
+#include "toolbar_gui.h"
 #include "train.h"
 #include "tilearea_type.h"
 
@@ -3027,6 +3028,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro portal <x> <y> <ne|se|sw|nw>  (on flat surface rail, ramp descends that way)    metro unportal <x> <y>");
 		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway|block]    metro unsignal <x> <y> <trackdir>");
 		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
+		IConsolePrint(CC_HELP, "  metro convert <x1> <y1> <x2> <y2> <rail|elrail|monorail|maglev>  (convert underground rail in the area)");
 		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
 		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
 		IConsolePrint(CC_HELP, "  metro view [on|off]  (switch between the surface and the underground view)");
@@ -3077,7 +3079,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto mix = [&hash](uint64_t value) { hash = (hash ^ value) * 0x100000001b3ULL; };
 		for (const auto &[tile, cell] : _metro_cells) {
 			mix(tile.base()); mix(cell.tracks.base()); mix(cell.owner.base()); mix(cell.reservation.base());
-			mix(cell.signals.base()); mix(cell.green.base()); mix(cell.station.base()); mix(cell.signal_types); mix(cell.semaphores.base());
+			mix(cell.signals.base()); mix(cell.green.base()); mix(cell.station.base()); mix(cell.signal_types); mix(cell.semaphores.base()); mix(to_underlying(cell.railtype));
 		}
 		for (const auto &[surface, portal] : _metro_portals) { mix(surface.base()); mix(portal.underground.base()); mix(to_underlying(portal.towards_metro)); }
 		for (const auto &record : GetLayeredReservationRecords()) { mix(record.location.tile.base()); mix(to_underlying(record.location.layer)); mix(record.owner.base()); }
@@ -3096,7 +3098,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto track = argv.size() > 4 ? ParseMetroTrack(argv[4]) : std::nullopt;
 		if (!tile.has_value() || !track.has_value()) return false;
 		if (StrEqualsIgnoreCase(action, "track")) {
-			Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *tile, *track);
+			Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *tile, _last_built_railtype, *track);
 		} else {
 			Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcMetroConsole, *tile, *track);
 		}
@@ -3113,7 +3115,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		}
 		Track track = TileY(*start) == TileY(*end) ? Track::X : Track::Y;
 		/* One command for the whole line, so a long line does not flood a multiplayer server. */
-		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *end, *start, track);
+		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *end, *start, _last_built_railtype, track);
 		return true;
 	}
 
@@ -3150,6 +3152,19 @@ static bool ConMetro(std::span<std::string_view> argv)
 		return true;
 	}
 
+	if (StrEqualsIgnoreCase(action, "convert")) {
+		auto start = tile_at(2);
+		auto end = tile_at(4);
+		if (!start.has_value() || !end.has_value() || argv.size() < 7) return false;
+		static const std::pair<std::string_view, RailType> names[] = {
+			{"rail", RAILTYPE_RAIL}, {"elrail", RAILTYPE_ELECTRIC}, {"monorail", RAILTYPE_MONO}, {"maglev", RAILTYPE_MAGLEV},
+		};
+		auto it = std::ranges::find_if(names, [&](const auto &name) { return StrEqualsIgnoreCase(argv[6], name.first); });
+		if (it == std::end(names)) return false;
+		Command<Commands::ConvertMetroRail>::Post(STR_ERROR_CAN_T_CONVERT_RAIL, CcMetroConsole, *end, *start, it->second, false);
+		return true;
+	}
+
 	if (StrEqualsIgnoreCase(action, "station")) {
 		auto tile = tile_at(2);
 		auto length = number(5);
@@ -3162,7 +3177,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		} else {
 			return false;
 		}
-		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroConsole, *tile, axis, static_cast<uint8_t>(*length));
+		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroConsole, *tile, _last_built_railtype, axis, static_cast<uint8_t>(*length));
 		return true;
 	}
 

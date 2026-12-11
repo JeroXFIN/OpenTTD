@@ -803,7 +803,7 @@ void Station::AfterStationTileSetChange(bool adding, StationType type)
 
 }
 
-CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length)
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length)
 {
 	if (!Company::IsValidID(_current_company) || !IsValidTile(tile) ||
 			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
@@ -820,7 +820,7 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis
 	Track track = AxisToTrack(axis);
 	CommandCost cost(ExpensesType::Construction, _price[Price::BuildStationRailLength] * length);
 	for (TileIndex part : area) {
-		CommandCost check = CheckMetroPlatformTile(part, track);
+		CommandCost check = CheckMetroPlatformTile(part, railtype, track);
 		if (check.Failed()) return check;
 		cost.AddCost(check.GetCost());
 		cost.AddCost(_price[Price::BuildStationRail]);
@@ -833,7 +833,7 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis
 
 	for (TileIndex part : area) {
 		if (!HasMetroTrack(part)) {
-			[[maybe_unused]] CommandCost rail = Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, part, track);
+			[[maybe_unused]] CommandCost rail = Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, part, railtype, track);
 			assert(rail.Succeeded());
 		}
 		SetMetroPlatformTile(part, station->index);

@@ -8,7 +8,8 @@
 /** @file rail_cmd.cpp Handling of rail tiles. */
 
 #include "stdafx.h"
-#include "metro_rail.h"
+#include "metro_rail_internal.h"
+#include "metro_cmd.h"
 #include "bridge.h"
 #include "tilearea_type.h"
 #include "viewport_func.h"
@@ -1586,8 +1587,19 @@ CommandCost CmdConvertRail(DoCommandFlags flags, TileIndex tile, TileIndex area_
 			continue;
 		}
 		if (IsMetroPortalFootprint(cur_tile)) {
-			error = CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
-			continue;
+			const MetroPortal *portal = GetMetroPortalAt(cur_tile);
+			if (portal == nullptr) continue; // The hillside of a portal has no surface rail.
+			/* A portal head converts together with its ramp, as a tunnel converts as a whole. */
+			TileIndex ramp_end = portal->underground;
+			for (uint i = 1; i < portal->ramp_length; i++) ramp_end = AddTileIndexDiffCWrap(ramp_end, TileIndexDiffCByDiagDir(portal->towards_metro));
+			CommandCost ramp = Command<Commands::ConvertMetroRail>::Do(flags, ramp_end, portal->underground, totype, false);
+			if (ramp.Succeeded()) {
+				cost.AddCost(ramp.GetCost());
+				found_convertible_track = true;
+			} else if (ramp.GetErrorMessage() != STR_ERROR_NO_SUITABLE_RAILROAD_TRACK) {
+				error = std::move(ramp);
+				continue;
+			}
 		}
 		TileType tt = GetTileType(cur_tile);
 

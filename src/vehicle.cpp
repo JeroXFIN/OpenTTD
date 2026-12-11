@@ -2932,7 +2932,7 @@ void Vehicle::ShowVisualEffect() const
 				IsDepotTile(v->tile) ||
 				IsTunnelTile(v->tile) ||
 				(v->type == VehicleType::Train &&
-				!HasPowerOnRail(Train::From(v)->railtypes, GetTileRailType(v->tile)))) {
+				!HasPowerOnRail(Train::From(v)->railtypes, Train::From(v)->GetLayerRailType()))) {
 			continue;
 		}
 

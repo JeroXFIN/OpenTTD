@@ -267,6 +267,41 @@ void DrawRailCatenaryOnTunnel(const TileInfo *ti)
 	AddSortableSpriteToDraw(wire_base + sss.image_offset, PAL_NONE, ti->x, ti->y, GetTilePixelZ(ti->tile), sss, IsTransparencySet(TransparencyOption::Catenary));
 }
 
+/** Base wire sprite of a rail type where no map tile can be asked, such as for the underground layer. */
+static SpriteID GetRailTypeWireBase(RailType rt)
+{
+	SpriteID wires = GetCustomRailSprite(GetRailTypeInfo(rt), INVALID_TILE, RailSpriteType::Wires);
+	return wires == 0 ? SPR_WIRE_BASE : wires;
+}
+
+/**
+ * Draw the wires of underground track. They hang from the tunnel roof, so no pylons are drawn.
+ * @param ti The underground tile, at the height of its rail.
+ * @param rt The rail type of the track.
+ * @param tracks The tracks to draw wires over.
+ */
+void DrawMetroCatenary(const TileInfo *ti, RailType rt, TrackBits tracks)
+{
+	SpriteID wire_base = GetRailTypeWireBase(rt);
+	for (Track t : tracks) {
+		/* The wire sprite for a flat tile held at both ends. */
+		const SortableSpriteStruct &sss = _rail_catenary_sprite_data[_rail_wires[0][to_underlying(t)][3]];
+		AddSortableSpriteToDraw(wire_base + sss.image_offset, PAL_NONE, ti->x, ti->y, ti->z, sss, IsTransparencySet(TransparencyOption::Catenary));
+	}
+}
+
+/**
+ * Draw the wire in the mouth of a metro portal, as DrawRailCatenaryOnTunnel does for a rail tunnel.
+ * @param ti The hillside tile of the portal.
+ * @param rt The rail type of the ramp.
+ * @param direction The direction the ramp goes into the hill.
+ */
+void DrawMetroPortalCatenary(const TileInfo *ti, RailType rt, DiagDirection direction)
+{
+	const SortableSpriteStruct &sss = _rail_catenary_sprite_data_tunnel[direction];
+	AddSortableSpriteToDraw(GetRailTypeWireBase(rt) + sss.image_offset, PAL_NONE, ti->x, ti->y, GetTilePixelZ(ti->tile), sss, IsTransparencySet(TransparencyOption::Catenary));
+}
+
 /**
  * Draws wires and, if required, pylons on a given tile
  * @param ti The Tileinfo to draw the tile for

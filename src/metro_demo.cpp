@@ -169,13 +169,13 @@ static void PostDemoStep()
 			sent = Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
 			break;
 		case 6:
-			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), Track::X);
+			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), RAILTYPE_RAIL, Track::X);
 			break;
 		case 7:
-			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), Axis::X, DEMO_STATION_A_LENGTH);
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), RAILTYPE_RAIL, Axis::X, DEMO_STATION_A_LENGTH);
 			break;
 		case 8:
-			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), Axis::X, DEMO_STATION_B_LENGTH);
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), RAILTYPE_RAIL, Axis::X, DEMO_STATION_B_LENGTH);
 			break;
 		case 9: {
 			EngineID engine = FindDemoEngine(false);

@@ -15,12 +15,13 @@
 #include "direction_type.h"
 #include "track_type.h"
 #include "signal_type.h"
+#include "rail_type.h"
 #include "cargo_type.h"
 #include "engine_type.h"
 #include "network/network_type.h"
 #include "vehicle_type.h"
 
-CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track);
+CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, RailType railtype, Track track);
 CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track track);
 CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction);
 CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile);
@@ -31,10 +32,11 @@ CommandCost CmdBuildMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileI
 		bool mode, bool autofill, bool minimise_gaps, uint8_t signal_density);
 CommandCost CmdRemoveMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, bool autofill);
 
-CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track);
+CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, RailType railtype, Track track);
 CommandCost CmdRemoveMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track);
 
-CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length);
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length);
+CommandCost CmdConvertMetroRail(DoCommandFlags flags, TileIndex tile, TileIndex area_start, RailType totype, bool diagonal);
 CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail);
 
 DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
@@ -48,6 +50,7 @@ DEF_CMD_TRAIT(Commands::BuildMetroStation, CmdBuildMetroStation, CommandFlags{},
 DEF_CMD_TRAIT(Commands::RemoveMetroStation, CmdRemoveMetroStation, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroSignalLong, CmdBuildMetroSignalTrack, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroSignalLong, CmdRemoveMetroSignalTrack, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::ConvertMetroRail, CmdConvertMetroRail, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroTrackLong, CmdBuildMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrackLong, CmdRemoveMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
 

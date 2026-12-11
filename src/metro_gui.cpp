@@ -21,6 +21,7 @@
 #include "rail.h"
 #include "rail_map.h"
 #include "newgrf_railtype.h"
+#include "elrail_func.h"
 #include "station_map.h"
 #include "water_map.h"
 #include "tree_map.h"
@@ -227,7 +228,7 @@ void DrawMetroViewTile(TileInfo *ti)
 		return;
 	}
 
-	const RailTypeInfo *rti = GetRailTypeInfo(RAILTYPE_RAIL);
+	const RailTypeInfo *rti = GetRailTypeInfo(portal != nullptr ? GetRailType(tile) : cell->railtype);
 	if (portal != nullptr) {
 		/* The surface rail that leads into a portal, marked so portals are easy to find. */
 		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
@@ -238,8 +239,8 @@ void DrawMetroViewTile(TileInfo *ti)
 
 	/* The tunnel bed of the metro line. */
 	DrawGroundSprite(SPR_FLAT_BARE_LAND, PAL_NONE);
-	rti = GetRailTypeInfo(cell->railtype);
 	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation);
+	if (HasRailCatenaryDrawn(cell->railtype) && cell->station == StationID::Invalid()) DrawMetroCatenary(ti, cell->railtype, cell->tracks);
 
 	/* The ramp of a portal climbs to the surface here; nothing else can be built on it. */
 	if (cell->downhill != DiagDirection::Invalid) DrawMetroPortalOutline();
@@ -297,7 +298,15 @@ void DrawMetroSurfaceTile(const TileInfo *ti)
 	if (_settings_client.gui.show_track_reservation && cell->reservation.Any()) {
 		DrawGroundSprite(DiagDirToAxis(direction) == Axis::X ? rti->base_sprites.single_x : rti->base_sprites.single_y, PALETTE_CRASH);
 	}
-	AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+	if (HasRailCatenaryDrawn(cell->railtype)) {
+		/* Wire into the mouth, combined with the roof as for a rail tunnel. */
+		StartSpriteCombine();
+		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+		DrawMetroPortalCatenary(ti, cell->railtype, direction);
+		EndSpriteCombine();
+	} else {
+		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+	}
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, rear_sep[direction]);
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, front_sep[direction]);
 }
@@ -381,12 +390,12 @@ static void RemoveAt(TileIndex tile, Track track)
 	Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile, track);
 }
 
-void PlaceMetroTrack(TileIndex start, TileIndex end, Track track, bool remove)
+void PlaceMetroTrack(TileIndex start, TileIndex end, RailType railtype, Track track, bool remove)
 {
 	if (remove) {
 		Command<Commands::RemoveMetroTrackLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
 	} else {
-		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
+		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, railtype, track);
 	}
 }
 
@@ -408,7 +417,12 @@ void PlaceMetroPortal(TileIndex tile, bool remove)
 	}
 }
 
-void PlaceMetroStation(TileIndex start, TileIndex end, bool remove)
+void PlaceMetroConvertRail(TileIndex start, TileIndex end, RailType railtype, bool diagonal)
+{
+	Command<Commands::ConvertMetroRail>::Post(STR_ERROR_CAN_T_CONVERT_RAIL, CcPlaySound_CONSTRUCTION_RAIL, end, start, railtype, diagonal);
+}
+
+void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool remove)
 {
 	TileArea area(start, end);
 	if (remove) {
@@ -434,7 +448,7 @@ void PlaceMetroStation(TileIndex start, TileIndex end, bool remove)
 		axis = cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
 	}
 	uint length = std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX);
-	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, axis, static_cast<uint8_t>(length));
+	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, railtype, axis, static_cast<uint8_t>(length));
 }
 
 /**

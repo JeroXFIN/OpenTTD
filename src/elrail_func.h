@@ -37,6 +37,8 @@ inline bool HasRailCatenaryDrawn(RailType rt)
 void DrawRailCatenary(const TileInfo *ti);
 void DrawRailCatenaryOnTunnel(const TileInfo *ti);
 void DrawRailCatenaryOnBridge(const TileInfo *ti);
+void DrawMetroCatenary(const TileInfo *ti, RailType rt, TrackBits tracks);
+void DrawMetroPortalCatenary(const TileInfo *ti, RailType rt, DiagDirection direction);
 
 void SettingsDisableElrail(int32_t new_value);
 void UpdateDisableElrailSettingState(bool disable, bool update_vehicles);
