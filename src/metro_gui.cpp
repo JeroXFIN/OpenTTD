@@ -11,6 +11,7 @@
 #include "metro_gui.h"
 #include "metro_cmd.h"
 #include "metro_rail_internal.h"
+#include "clear_map.h"
 #include "command_func.h"
 #include "company_base.h"
 #include "company_func.h"
@@ -181,19 +182,44 @@ void DrawMetroSurfaceTile(const TileInfo *ti)
 	const MetroCell *cell = GetMetroCell(ti->tile);
 	if (cell == nullptr || cell->downhill == DiagDirection::Invalid) return;
 
-	/* Trains leave the surface at the uphill edge of the ramp, so the tunnel hill sits there and
-	 * the rest of the ramp is out of sight. */
+	/* Trains leave the surface at the uphill edge of the first ramp cell, so that cell is drawn as an
+	 * ordinary rail tunnel entrance leading the way the ramp descends. */
+	if (cell->surface_portal == INVALID_TILE) return;
+
+	static constexpr DiagDirectionIndexArray<SpriteBounds> roof_bounds{{{
+		{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {TILE_SIZE - 1, TILE_SIZE - 2, -BB_Z_SEPARATOR}}, // NE
+		{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {TILE_SIZE - 2, TILE_SIZE - 1, -BB_Z_SEPARATOR}}, // SE
+		{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {TILE_SIZE - 1, TILE_SIZE - 2, -BB_Z_SEPARATOR}}, // SW
+		{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {TILE_SIZE - 2, TILE_SIZE - 1, -BB_Z_SEPARATOR}}, // NW
+	}}};
+	static constexpr DiagDirectionIndexArray<SpriteBounds> rear_sep{{{
+		{{}, {TILE_SIZE, 1, TILE_HEIGHT}, {}}, // NE
+		{{}, {1, TILE_SIZE, TILE_HEIGHT}, {}}, // SE
+		{{}, {TILE_SIZE, 1, TILE_HEIGHT}, {}}, // SW
+		{{}, {1, TILE_SIZE, TILE_HEIGHT}, {}}, // NW
+	}}};
+	static constexpr DiagDirectionIndexArray<SpriteBounds> front_sep{{{
+		{{0, TILE_SIZE - 1, 0}, {TILE_SIZE, 1, TILE_HEIGHT}, {}}, // NE
+		{{TILE_SIZE - 1, 0, 0}, {1, TILE_SIZE, TILE_HEIGHT}, {}}, // SE
+		{{0, TILE_SIZE - 1, 0}, {TILE_SIZE, 1, TILE_HEIGHT}, {}}, // SW
+		{{TILE_SIZE - 1, 0, 0}, {1, TILE_SIZE, TILE_HEIGHT}, {}}, // NW
+	}}};
+
+	const DiagDirection direction = cell->downhill;
 	const RailTypeInfo *rti = GetRailTypeInfo(cell->railtype);
-	if (cell->surface_portal != INVALID_TILE) {
-		static constexpr DiagDirectionIndexArray<SpriteBounds> roof_bounds{{{
-			{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {TILE_SIZE - 1, TILE_SIZE - 2, -BB_Z_SEPARATOR}}, // NE
-			{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {TILE_SIZE - 2, TILE_SIZE - 1, -BB_Z_SEPARATOR}}, // SE
-			{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {TILE_SIZE - 1, TILE_SIZE - 2, -BB_Z_SEPARATOR}}, // SW
-			{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {TILE_SIZE - 2, TILE_SIZE - 1, -BB_Z_SEPARATOR}}, // NW
-		}}};
-		SpriteID image = rti->base_sprites.tunnel + to_underlying(cell->downhill) * 2;
-		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[cell->downhill], false);
+	SpriteID image = rti->base_sprites.tunnel;
+	/* Match the snow or desert variant to the ground the ramp was dug into. */
+	if (IsTileType(ti->tile, TileType::Clear) && (IsSnowTile(ti->tile) || IsClearGround(ti->tile, ClearGround::Desert))) image += 32;
+	image += to_underlying(direction) * 2;
+
+	/* The tunnel ground carries the hill slope and the rails leading into the mouth. */
+	DrawGroundSprite(image, PAL_NONE);
+	if (_settings_client.gui.show_track_reservation && cell->reservation.Any()) {
+		DrawGroundSprite(DiagDirToAxis(direction) == Axis::X ? rti->base_sprites.single_x : rti->base_sprites.single_y, PALETTE_CRASH);
 	}
+	AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, rear_sep[direction]);
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, front_sep[direction]);
 }
 
 bool IsVehicleHiddenInCurrentView(const Vehicle *v)
