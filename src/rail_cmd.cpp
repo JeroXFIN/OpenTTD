@@ -2297,7 +2297,7 @@ static void DrawTrackBitsOverlay(TileInfo *ti, TrackBits track, const RailTypeIn
  * @param track The track bits to consider.
  * @return The offset in the five junction ground sprites.
  */
-static int GetJunctionGroundSpriteOffset(TrackBits track)
+int GetJunctionGroundSpriteOffset(TrackBits track)
 {
 	/* If none of the tracks end up in the NE corner, return the ground sprite
 	 * where the NE of the tile is not covered. Repeat for the other directions.

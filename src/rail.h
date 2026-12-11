@@ -540,4 +540,6 @@ RailType AllocateRailType(RailTypeLabel label);
 extern std::vector<RailType> _sorted_railtypes;
 extern RailTypes _railtypes_hidden_mask;
 
+int GetJunctionGroundSpriteOffset(TrackBits track);
+
 #endif /* RAIL_H */

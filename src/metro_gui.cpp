@@ -63,7 +63,7 @@ void SetMetroView(bool underground)
 	InvalidateWindowData(WindowClass::BuildToolbar, TransportType::Rail);
 }
 
-/** Sprite for one track piece without ground, as used for reservation overlays. */
+/** Sprite for one track piece without ground, as used for junctions and reservation overlays. */
 static SpriteID GetSingleTrackSprite(const RailTypeInfo *rti, Track track)
 {
 	switch (track) {
@@ -77,13 +77,79 @@ static SpriteID GetSingleTrackSprite(const RailTypeInfo *rti, Track track)
 	}
 }
 
-/** Draw track pieces, with reserved pieces highlighted like surface track. */
-static void DrawMetroTrackPieces(const RailTypeInfo *rti, TrackBits tracks, TrackBits reserved)
+/** Offset of one track piece in a NewGRF rail type's ground and overlay sprites. */
+static RailTrackOffset GetOverlayTrackOffset(Track track)
 {
-	const bool show_reservation = _settings_client.gui.show_track_reservation;
-	for (Track track : tracks) {
-		DrawGroundSprite(GetSingleTrackSprite(rti, track), show_reservation && reserved.Test(track) ? PALETTE_CRASH : PAL_NONE);
+	switch (track) {
+		case Track::X: return RailTrackOffset::X;
+		case Track::Y: return RailTrackOffset::Y;
+		case Track::Upper: return RailTrackOffset::N;
+		case Track::Lower: return RailTrackOffset::S;
+		case Track::Left: return RailTrackOffset::W;
+		case Track::Right: return RailTrackOffset::E;
+		default: NOT_REACHED();
 	}
+}
+
+/**
+ * Draw track on a flat tile as DrawTrackBits does on the surface, so every rail type, monorail and
+ * maglev included, looks the same underground as above.
+ * @param rti The rail type.
+ * @param tracks The track pieces.
+ * @param reserved The pieces to highlight as reserved.
+ * @param barren Whether the track bed is bare earth rather than grass.
+ */
+static void DrawMetroTrackPieces(const RailTypeInfo *rti, TrackBits tracks, TrackBits reserved, bool barren)
+{
+	if (tracks.None()) return;
+	if (!_settings_client.gui.show_track_reservation) reserved = {};
+	reserved &= tracks;
+
+	if (rti->UsesOverlay()) {
+		/* NewGRF rail types: the caller drew the ground, so add the track bed and then the rails. */
+		const bool no_combine = rti->flags.Test(RailTypeFlag::NoSpriteCombine);
+		SpriteID ground = GetCustomRailSprite(rti, INVALID_TILE, no_combine ? RailSpriteType::GroundComplete : RailSpriteType::Ground);
+		SpriteID overlay = GetCustomRailSprite(rti, INVALID_TILE, RailSpriteType::Overlay);
+		if (no_combine) {
+			DrawGroundSprite(ground + tracks.base() - 1, PAL_NONE);
+		} else if (tracks == TRACK_BIT_CROSS) {
+			DrawGroundSprite(ground + RailTrackOffset::CrossingXY, PAL_NONE);
+		} else if (tracks.Count() == 1 || tracks == TRACK_BIT_HORZ || tracks == TRACK_BIT_VERT) {
+			for (Track track : tracks) DrawGroundSprite(ground + GetOverlayTrackOffset(track), PAL_NONE);
+		} else {
+			static constexpr RailTrackOffset junctions[] = {RailTrackOffset::JunctionSW, RailTrackOffset::JunctionNE, RailTrackOffset::JunctionSE, RailTrackOffset::JunctionNW, RailTrackOffset::JunctionNSEW};
+			DrawGroundSprite(ground + junctions[GetJunctionGroundSpriteOffset(tracks)], PAL_NONE);
+			for (Track track : tracks) {
+				if (!reserved.Test(track)) DrawGroundSprite(overlay + GetOverlayTrackOffset(track), PAL_NONE);
+			}
+		}
+		for (Track track : reserved) DrawGroundSprite(overlay + GetOverlayTrackOffset(track), PALETTE_CRASH);
+		return;
+	}
+
+	/* Original rail types: one sprite holds the ground and the track, except at junctions. */
+	SpriteID image;
+	bool junction = false;
+	switch (tracks.base()) {
+		case TrackBits{Track::Y}.base(): image = rti->base_sprites.track_y; break;
+		case TrackBits{Track::X}.base(): image = rti->base_sprites.track_y + 1; break;
+		case TrackBits{Track::Upper}.base(): image = rti->base_sprites.track_y + 2; break;
+		case TrackBits{Track::Lower}.base(): image = rti->base_sprites.track_y + 3; break;
+		case TrackBits{Track::Right}.base(): image = rti->base_sprites.track_y + 4; break;
+		case TrackBits{Track::Left}.base(): image = rti->base_sprites.track_y + 5; break;
+		case TRACK_BIT_CROSS.base(): image = rti->base_sprites.track_y + 6; break;
+		case TRACK_BIT_HORZ.base(): image = rti->base_sprites.track_ns; break;
+		case TRACK_BIT_VERT.base(): image = rti->base_sprites.track_ns + 1; break;
+		default:
+			junction = true;
+			image = rti->base_sprites.ground + GetJunctionGroundSpriteOffset(tracks);
+			break;
+	}
+	DrawGroundSprite(image, barren ? PALETTE_TO_BARE_LAND : PAL_NONE);
+	if (junction) {
+		for (Track track : tracks) DrawGroundSprite(GetSingleTrackSprite(rti, track), PAL_NONE);
+	}
+	for (Track track : reserved) DrawGroundSprite(GetSingleTrackSprite(rti, track), PALETTE_CRASH);
 }
 
 /** Whether signals are drawn on the right side of the track, matching surface rail. */
@@ -232,14 +298,14 @@ void DrawMetroViewTile(TileInfo *ti)
 	if (portal != nullptr) {
 		/* The surface rail that leads into a portal, marked so portals are easy to find. */
 		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
-		DrawMetroTrackPieces(rti, TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile));
+		DrawMetroTrackPieces(rti, TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile), false);
 		DrawMetroPortalOutline();
 		return;
 	}
 
 	/* The tunnel bed of the metro line. */
 	DrawGroundSprite(SPR_FLAT_BARE_LAND, PAL_NONE);
-	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation);
+	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation, true);
 	if (HasRailCatenaryDrawn(cell->railtype) && cell->station == StationID::Invalid()) DrawMetroCatenary(ti, cell->railtype, cell->tracks);
 
 	/* The ramp of a portal climbs to the surface here; nothing else can be built on it. */
