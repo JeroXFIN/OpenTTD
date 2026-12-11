@@ -33,7 +33,6 @@ bool IsVehicleHiddenInCurrentView(const Vehicle *v);
 void PlaceMetroTrack(TileIndex start, TileIndex end, Track track, bool remove);
 void PlaceMetroDemolish(TileIndex start, TileIndex end, Track track);
 void PlaceMetroPortal(TileIndex tile, bool remove);
-void PlaceMetroSignal(TileIndex tile, bool remove);
 void PlaceMetroStation(TileIndex start, TileIndex end, bool remove);
 
 Window *ShowMetroToolbar();

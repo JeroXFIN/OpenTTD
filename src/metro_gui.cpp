@@ -20,6 +20,7 @@
 #include "gfx_func.h"
 #include "rail.h"
 #include "rail_map.h"
+#include "newgrf_railtype.h"
 #include "station_map.h"
 #include "water_map.h"
 #include "tree_map.h"
@@ -94,8 +95,8 @@ static bool SignalsOnRightSide()
 	}
 }
 
-/** Draw one underground path signal. The sprite faces traffic moving along the trackdir. */
-static void DrawMetroSignal(const TileInfo *ti, Trackdir trackdir, bool one_way, bool green)
+/** Draw one underground signal like DrawSingleSignal does on the surface. The sprite faces traffic moving along the trackdir. */
+static void DrawMetroSignal(const TileInfo *ti, const RailTypeInfo *rti, Trackdir trackdir, SignalType type, SignalVariant variant, bool green)
 {
 	/* Same order as the signal sprite sheet, see rail_cmd.cpp. */
 	enum SignalOffsets : uint8_t {
@@ -131,9 +132,15 @@ static void DrawMetroSignal(const TileInfo *ti, Trackdir trackdir, bool one_way,
 
 	const SignalDrawing &drawing = drawings[trackdir];
 	const Point &offset = positions[SignalsOnRightSide()][drawing.pos];
-	SignalType type = one_way ? SignalType::PathOneWay : SignalType::Path;
-	SpriteID sprite = SPR_SIGNALS_BASE - 16 + to_underlying(type) * 16 + to_underlying(SignalVariant::Electric) * 64 +
-			drawing.image * 2 + (green ? 1 : 0) + 64;
+	SignalState condition = green ? SignalState::Green : SignalState::Red;
+	SpriteID sprite = GetCustomSignalSprite(rti, INVALID_TILE, type, variant, condition);
+	if (sprite != 0) {
+		sprite += drawing.image;
+	} else {
+		/* Normal electric signals are stored in a different sprite block than all other signals. */
+		sprite = (type == SignalType::Block && variant == SignalVariant::Electric) ? SPR_ORIGINAL_SIGNALS_BASE : SPR_SIGNALS_BASE - 16;
+		sprite += to_underlying(type) * 16 + to_underlying(variant) * 64 + drawing.image * 2 + to_underlying(condition) + (type >= SignalType::Path ? 64 : 0);
+	}
 	AddSortableSpriteToDraw(sprite, PAL_NONE, ti->x + offset.x, ti->y + offset.y, ti->z, {{}, {1, 1, BB_HEIGHT_UNDER_BRIDGE}, {}});
 }
 
@@ -244,7 +251,8 @@ void DrawMetroViewTile(TileInfo *ti)
 	}
 
 	for (Trackdir trackdir : cell->signals) {
-		DrawMetroSignal(ti, trackdir, cell->one_way.Test(trackdir), cell->green.Test(trackdir));
+		Track track = TrackdirToTrack(trackdir);
+		DrawMetroSignal(ti, rti, trackdir, cell->GetSignalType(track), cell->GetSignalVariant(track), cell->green.Test(trackdir));
 	}
 }
 
@@ -343,58 +351,6 @@ static void RemovePortalAt(TileIndex tile)
 	Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile);
 }
 
-/** Remove every underground signal on the tile. */
-static void RemoveSignalsAt(TileIndex tile)
-{
-	const MetroCell *cell = GetMetroCell(tile);
-	if (cell == nullptr || cell->signals.None()) {
-		Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, tile, Trackdir::X_NE);
-		return;
-	}
-	for (Trackdir td : cell->signals) Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
-}
-
-/**
- * Change the path signals on a metro tile with one command per click, so each click is valid
- * on its own in multiplayer: none, one direction, both directions, the other direction, none.
- */
-static void PlaceSignal(TileIndex tile)
-{
-	const MetroCell *cell = GetMetroCell(tile);
-	if (cell == nullptr || cell->tracks.None()) {
-		Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, tile, Trackdir::X_NE, false);
-		return;
-	}
-	Track track = FindFirstTrack(cell->tracks);
-	Trackdir first = TrackToTrackdir(track);
-	Trackdir second = ReverseTrackdir(first);
-	bool has_first = cell->signals.Test(first);
-	bool has_second = cell->signals.Test(second);
-
-	auto build = [&](Trackdir td, bool one_way) {
-		Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, td, one_way);
-	};
-	auto remove = [&](Trackdir td) {
-		Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
-	};
-
-	if (!has_first && !has_second) {
-		/* The signal faces traffic leaving through the half of the tile that was clicked. */
-		bool far_half = (track == Track::Y) ? _tile_fract_coords.y >= 8 : _tile_fract_coords.x >= 8;
-		Trackdir clicked = TrackdirToExitdir(first) == (far_half ? DiagDirection::SW : DiagDirection::NE) || TrackdirToExitdir(first) == (far_half ? DiagDirection::SE : DiagDirection::NW) ? first : second;
-		build(clicked, IsCtrlPressed());
-	} else if (has_first && has_second) {
-		remove(first);
-	} else {
-		Trackdir existing = has_first ? first : second;
-		if (cell->one_way.Test(existing) || IsCtrlPressed()) {
-			remove(existing);
-		} else {
-			build(ReverseTrackdir(existing), false);
-		}
-	}
-}
-
 /** Remove whatever metro object is on a single tile. */
 static void RemoveAt(TileIndex tile, Track track)
 {
@@ -416,7 +372,9 @@ static void RemoveAt(TileIndex tile, Track track)
 		return;
 	}
 	if (cell->signals.Any()) {
-		for (Trackdir td : cell->signals) Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
+		for (Track signal_track : TrackdirBitsToTrackBits(cell->signals)) {
+			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, signal_track);
+		}
 		return;
 	}
 	if (!cell->tracks.Test(track)) track = FindFirstTrack(cell->tracks);
@@ -447,15 +405,6 @@ void PlaceMetroPortal(TileIndex tile, bool remove)
 		RemovePortalAt(tile);
 	} else {
 		PlacePortal(tile);
-	}
-}
-
-void PlaceMetroSignal(TileIndex tile, bool remove)
-{
-	if (remove) {
-		RemoveSignalsAt(tile);
-	} else {
-		PlaceSignal(tile);
 	}
 }
 

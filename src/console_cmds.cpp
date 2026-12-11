@@ -3025,7 +3025,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro track <x> <y> <x|y|upper|lower|left|right>    metro untrack <x> <y> <track>");
 		IConsolePrint(CC_HELP, "  metro line <x1> <y1> <x2> <y2>  (straight X or Y axis run of track)");
 		IConsolePrint(CC_HELP, "  metro portal <x> <y> <ne|se|sw|nw>  (on flat surface rail, ramp descends that way)    metro unportal <x> <y>");
-		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway]    metro unsignal <x> <y> <trackdir>");
+		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway|block]    metro unsignal <x> <y> <trackdir>");
 		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
 		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
 		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
@@ -3077,7 +3077,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto mix = [&hash](uint64_t value) { hash = (hash ^ value) * 0x100000001b3ULL; };
 		for (const auto &[tile, cell] : _metro_cells) {
 			mix(tile.base()); mix(cell.tracks.base()); mix(cell.owner.base()); mix(cell.reservation.base());
-			mix(cell.signals.base()); mix(cell.green.base()); mix(cell.station.base());
+			mix(cell.signals.base()); mix(cell.green.base()); mix(cell.station.base()); mix(cell.signal_types); mix(cell.semaphores.base());
 		}
 		for (const auto &[surface, portal] : _metro_portals) { mix(surface.base()); mix(portal.underground.base()); mix(to_underlying(portal.towards_metro)); }
 		for (const auto &record : GetLayeredReservationRecords()) { mix(record.location.tile.base()); mix(to_underlying(record.location.layer)); mix(record.owner.base()); }
@@ -3137,11 +3137,15 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto direction = number(4);
 		if (!tile.has_value() || !direction.has_value() || !IsValidTrackdir(static_cast<Trackdir>(*direction))) return false;
 		Trackdir trackdir = static_cast<Trackdir>(*direction);
+		Track track = TrackdirToTrack(trackdir);
 		if (StrEqualsIgnoreCase(action, "signal")) {
-			bool one_way = argv.size() > 5 && StrEqualsIgnoreCase(argv[5], "oneway");
-			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcMetroConsole, *tile, trackdir, one_way);
+			SignalType type = argv.size() > 5 && StrEqualsIgnoreCase(argv[5], "oneway") ? SignalType::PathOneWay :
+					argv.size() > 5 && StrEqualsIgnoreCase(argv[5], "block") ? SignalType::Block : SignalType::Path;
+			uint8_t dirs = trackdir == TrackToTrackdir(track) ? 2 : 1;
+			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcMetroConsole, *tile, track, type, SignalVariant::Electric,
+					false, false, false, SignalType::Block, SignalType::Block, 0, dirs);
 		} else {
-			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcMetroConsole, *tile, trackdir);
+			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcMetroConsole, *tile, track);
 		}
 		return true;
 	}

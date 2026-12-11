@@ -12,6 +12,9 @@
 
 #include "metro_rail.h"
 #include "vehicle_type.h"
+#include "signal_type.h"
+#include "core/bitmath_func.hpp"
+#include "track_func.h"
 
 /** One occupied underground rail cell. */
 struct MetroCell {
@@ -22,10 +25,17 @@ struct MetroCell {
 	DiagDirection downhill = DiagDirection::Invalid; ///< Direction the ramp descends, or invalid for level track.
 	int high_z = METRO_RAIL_Z; ///< Rail height at the uphill edge of a ramp cell.
 	TileIndex surface_portal = INVALID_TILE; ///< Only set on the first underground ramp cell.
-	TrackdirBits signals{};
-	TrackdirBits one_way{};
-	TrackdirBits green{};
+	TrackdirBits signals{}; ///< Directions with a signal facing the traffic along them.
+	TrackdirBits green{}; ///< Signals showing green.
+	uint32_t signal_types = 0; ///< SignalType of the signals on each track, three bits per track.
+	TrackBits semaphores{}; ///< Tracks whose signals are semaphores.
 	StationID station = StationID::Invalid();
+
+	SignalType GetSignalType(Track track) const { return static_cast<SignalType>(GB(this->signal_types, 3 * to_underlying(track), 3)); }
+	void SetSignalType(Track track, SignalType type) { SB(this->signal_types, 3 * to_underlying(track), 3, to_underlying(type)); }
+	SignalVariant GetSignalVariant(Track track) const { return this->semaphores.Test(track) ? SignalVariant::Semaphore : SignalVariant::Electric; }
+	void SetSignalVariant(Track track, SignalVariant variant) { this->semaphores.Set(track, variant == SignalVariant::Semaphore); }
+	bool HasSignalOnTrack(Track track) const { return this->signals.Any(TrackToTrackdirBits(track)); }
 };
 
 /** A reciprocal connection between a surface rail tile and the first underground ramp cell. */

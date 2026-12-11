@@ -18,6 +18,7 @@
 #include "../landscape_cmd.h"
 #include "../command_func.h"
 #include "../metro_cmd.h"
+#include "../metro_rail_internal.h"
 #include "../order_cmd.h"
 #include "../pathfinder/yapf/yapf.h"
 #include "../pbs.h"
@@ -58,6 +59,13 @@ extern void FinaliseCargoArray();
 extern TileIndex _cur_tileloop_tile;
 
 namespace {
+
+/** Build underground signals on a track: dirs bit 1 faces along the track's first trackdir, bit 0 against it. */
+CommandCost BuildMetroSignals(TileIndex tile, Track track, SignalType type, uint8_t dirs)
+{
+	return Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, tile, track, type, SignalVariant::Electric, false, false, false,
+			SignalType::Block, SignalType::Block, 0, dirs);
+}
 
 constexpr Owner METRO_OWNER{0};
 constexpr uint ROW = 12;
@@ -679,8 +687,8 @@ TEST_CASE("Contested metro junction reservations roll back and the waiting train
 
 	const RailLocation west_signal = Underground(16);
 	const RailLocation east_signal = Underground(20);
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, west_signal.tile, Trackdir::X_SW, false).Succeeded());
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, east_signal.tile, Trackdir::X_NE, false).Succeeded());
+	REQUIRE(BuildMetroSignals(west_signal.tile, Track::X, SignalType::Path, 1).Succeeded());
+	REQUIRE(BuildMetroSignals(east_signal.tile, Track::X, SignalType::Path, 2).Succeeded());
 	BuildSurfaceSignal(east_signal.tile, SignalType::Block, Trackdir::X_NE);
 	CHECK(IsRailSignalGreen({east_signal.tile}, Trackdir::X_NE));
 	CHECK_FALSE(IsRailSignalGreen(east_signal, Trackdir::X_NE));
@@ -766,11 +774,11 @@ TEST_CASE("Contested metro junction reservations roll back and the waiting train
 	CHECK(GetReservedTrackbits(junction_location).None());
 }
 
-TEST_CASE("Metro one-way signals reject wrong-way routes and native movement", "[metro]")
+TEST_CASE("Metro one-way signals reject wrong-way routes and turn trains back", "[metro]")
 {
 	DepotRouteFixture fixture;
 	RailLocation location = Underground(20);
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, location.tile, Trackdir::X_SW, true).Succeeded());
+	REQUIRE(BuildMetroSignals(location.tile, Track::X, SignalType::PathOneWay, 1).Succeeded());
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 1);
 	bool found = false;
 	YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, Underground(22), Trackdir::X_NE, Underground(19), found);
@@ -781,14 +789,16 @@ TEST_CASE("Metro one-way signals reject wrong-way routes and native movement", "
 	PlaceMovingEngine(train, Underground(21), 1);
 	train->direction = Direction::NE;
 	bool stopped = false;
+	/* Like surface rail, a train meeting the back of a one-way signal turns around instead of passing it. */
 	for (int i = 0; i < 150; ++i) {
 		CallVehicleTicks();
 		stopped |= train->cur_speed == 0;
-		CHECK(train->GetRailLocation() == Underground(21));
+		CHECK(train->GetRailLocation() != location);
 	}
 	CHECK(stopped);
+	CHECK(train->GetMovingFront()->GetMovingDirection() == Direction::SW);
 	CHECK(GetReservedTrackbits(location).None());
-	REQUIRE(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, location.tile, Trackdir::X_SW).Succeeded());
+	REQUIRE(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, location.tile, Track::X).Succeeded());
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 0);
 	YapfMetroChooseTrack(METRO_OWNER, RailTypes{RAILTYPE_RAIL}, Underground(22), Trackdir::X_NE, Underground(19), found);
 	CHECK(found);
@@ -865,7 +875,7 @@ TEST_CASE("Reversal crash and consist removal abandon unused layered reservation
 	DepotRouteFixture fixture;
 	RailLocation entry = Underground(16);
 	RailLocation junction = Underground(18);
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, entry.tile, Trackdir::X_SW, false).Succeeded());
+	REQUIRE(BuildMetroSignals(entry.tile, Track::X, SignalType::Path, 1).Succeeded());
 	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 2);
 	fixture.InsertDepotOrder(train, 0, fixture.east);
 	StartTrain(train);
@@ -881,7 +891,7 @@ TEST_CASE("Reversal crash and consist removal abandon unused layered reservation
 		train->Crash();
 		CHECK_FALSE(HasLayeredReservation(junction));
 		CHECK(GetLayeredReservationOwner(entry, Track::X) == train->index);
-		CHECK(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, entry.tile, Trackdir::X_SW).Failed());
+		CHECK(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, entry.tile, Track::X).Failed());
 		delete train;
 		CHECK_FALSE(HasLayeredReservation(entry));
 		CHECK(GetReservedTrackbits(entry).None());
@@ -990,8 +1000,7 @@ TEST_CASE("Scheduled underground trains carry town passengers for native revenue
 	CHECK(GetAcceptanceMask(Station::Get(a)).Test(fixture.passengers));
 	CHECK(GetAcceptanceMask(Station::Get(b)).Test(fixture.passengers));
 	BuildSurfaceSignal(TrackTile(9), SignalType::Path, Trackdir::X_SW);
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(19), Trackdir::X_SW, false).Succeeded());
-	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(19), Trackdir::X_NE, false).Succeeded());
+	REQUIRE(BuildMetroSignals(TrackTile(19), Track::X, SignalType::Path, 3).Succeeded());
 	Train *train = AssembleConsist(TrackTile(3), DiagDirection::SW, 1);
 	REQUIRE(train->Last()->cargo_cap > 0);
 	InsertStationOrder(train, 0, a);
@@ -1093,7 +1102,7 @@ TEST_CASE("Metro platform stopping follows the ordered layer and platform length
 		for (uint x = 27; x <= 28; ++x) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
 		MakeMetroPortalHillside(TrackTile(27), DiagDirection::NE);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(27), DiagDirection::NE).Succeeded());
-		REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(25), Trackdir::X_NE, false).Succeeded());
+		REQUIRE(BuildMetroSignals(TrackTile(25), Track::X, SignalType::Path, 2).Succeeded());
 		depot = TrackTile(29);
 		approach = DiagDirection::NE;
 	}
@@ -1199,4 +1208,149 @@ TEST_CASE("Metro platform ownership and station infrastructure survive company t
 	CHECK(GetRailStationAt(Underground(15)) == StationID::Invalid());
 	CHECK(buyer->infrastructure.station == 0);
 	CHECK(buyer->infrastructure.rail[RAILTYPE_RAIL] == 0);
+}
+
+TEST_CASE("Underground block signals take their aspect from the block ahead", "[metro]")
+{
+	MetroFixture fixture;
+	const RailLocation signal = Underground(20);
+	REQUIRE(BuildMetroSignals(signal.tile, Track::X, SignalType::Block, 3).Succeeded());
+	CHECK(GetRailSignalType(signal, Track::X) == SignalType::Block);
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 2);
+	CHECK(IsRailSignalGreen(signal, Trackdir::X_NE));
+	CHECK(IsRailSignalGreen(signal, Trackdir::X_SW));
+
+	/* A train in the block towards the portal turns the signal leading into it red, and only that one. */
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(17), 8);
+	train->vehstatus.Set(VehState::Stopped);
+	train->cur_speed = 0;
+	UpdateSignalsOnSegment(Underground(17), DiagDirection::SW, METRO_OWNER);
+	CHECK_FALSE(IsRailSignalGreen(signal, Trackdir::X_NE));
+	CHECK(IsRailSignalGreen(signal, Trackdir::X_SW));
+	CHECK(GetMetroTrackStatus(signal).signals.Test(Trackdir::X_NE));
+
+	/* The back of a block signal stops traffic, as on the surface. */
+	REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, signal.tile, Track::X, SignalType::Block, SignalVariant::Electric,
+			false, false, false, SignalType::Block, SignalType::Block, 0, 0).Succeeded());
+	CHECK(HasRailSignal(signal, Trackdir::X_NE));
+	CHECK_FALSE(HasRailSignal(signal, Trackdir::X_SW));
+	CHECK(IsRailOnewaySignalBlocking(signal, Trackdir::X_SW));
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 1);
+}
+
+TEST_CASE("Underground signals cycle, convert and change variant like surface signals", "[metro]")
+{
+	MetroFixture fixture;
+	const RailLocation signal = Underground(20);
+	auto build = [&](SignalType type, SignalVariant variant, bool convert, bool ctrl) {
+		return Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, signal.tile, Track::X, type, variant, convert, false, ctrl,
+				SignalType::Path, SignalType::PathOneWay, 0, 0);
+	};
+	REQUIRE(build(SignalType::Path, SignalVariant::Electric, false, false).Succeeded());
+	/* A new path signal faces one way only. */
+	CHECK(GetMetroTrackStatus(signal).trackdirs.Test(Trackdir::X_NE));
+	CHECK(HasRailSignal(signal, Trackdir::X_NE) != HasRailSignal(signal, Trackdir::X_SW));
+	const bool first_ne = HasRailSignal(signal, Trackdir::X_NE);
+	REQUIRE(build(SignalType::Path, SignalVariant::Electric, false, false).Succeeded());
+	CHECK(HasRailSignal(signal, Trackdir::X_NE) != first_ne);
+
+	REQUIRE(build(SignalType::Path, SignalVariant::Electric, false, true).Succeeded());
+	CHECK(GetRailSignalType(signal, Track::X) == SignalType::PathOneWay);
+	REQUIRE(build(SignalType::Combo, SignalVariant::Electric, true, false).Succeeded());
+	CHECK(GetRailSignalType(signal, Track::X) == SignalType::Combo);
+	REQUIRE(build(SignalType::Combo, SignalVariant::Electric, true, true).Succeeded());
+	CHECK(GetMetroCell(signal.tile)->GetSignalVariant(Track::X) == SignalVariant::Semaphore);
+	CHECK(build(SignalType::Block, SignalVariant::Electric, true, false).Succeeded());
+	CHECK(GetRailSignalType(signal, Track::X) == SignalType::Block);
+	CHECK(GetMetroCell(signal.tile)->GetSignalVariant(Track::X) == SignalVariant::Electric);
+
+	CHECK(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, signal.tile, Track::X).Succeeded());
+	CHECK_FALSE(GetMetroCell(signal.tile)->HasSignalOnTrack(Track::X));
+	CHECK(Command<Commands::RemoveMetroSignal>::Do(DoCommandFlag::Execute, signal.tile, Track::X).Failed());
+	CHECK(build(SignalType::Block, SignalVariant::Electric, true, false).Failed());
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 0);
+}
+
+TEST_CASE("Underground presignals follow their exits", "[metro]")
+{
+	MetroFixture fixture;
+	const RailLocation entry = Underground(21);
+	const RailLocation exit = Underground(18);
+	REQUIRE(BuildMetroSignals(entry.tile, Track::X, SignalType::Entry, 2).Succeeded());
+	REQUIRE(BuildMetroSignals(exit.tile, Track::X, SignalType::Exit, 2).Succeeded());
+	CHECK(IsRailSignalGreen(exit, Trackdir::X_NE));
+	CHECK(IsRailSignalGreen(entry, Trackdir::X_NE));
+
+	/* A train beyond the only exit turns it red, and the entry follows although its own block is empty. */
+	Train *train = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(16), 8);
+	train->vehstatus.Set(VehState::Stopped);
+	train->cur_speed = 0;
+	UpdateSignalsOnSegment(Underground(16), DiagDirection::SW, METRO_OWNER);
+	CHECK_FALSE(IsRailSignalGreen(exit, Trackdir::X_NE));
+	CHECK_FALSE(IsRailSignalGreen(entry, Trackdir::X_NE));
+}
+
+TEST_CASE("Trains wait at a red underground block signal and go on when it clears", "[metro]")
+{
+	MetroFixture fixture;
+	_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+	const RailLocation signal = Underground(20);
+	REQUIRE(BuildMetroSignals(signal.tile, Track::X, SignalType::Block, 2).Succeeded());
+
+	Train *blocker = AssembleConsist(TileXY(5, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(blocker, Underground(16), 8);
+	blocker->vehstatus.Set(VehState::Stopped);
+	blocker->cur_speed = 0;
+	UpdateSignalsOnSegment(Underground(16), DiagDirection::SW, METRO_OWNER);
+	REQUIRE_FALSE(IsRailSignalGreen(signal, Trackdir::X_NE));
+
+	Train *train = AssembleConsist(TileXY(6, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(23), 8);
+	train->direction = Direction::NE;
+	for (int i = 0; i < 400; ++i) {
+		CallVehicleTicks();
+		REQUIRE(train->GetRailLocation() != signal);
+	}
+	CHECK(train->GetRailLocation() == Underground(21));
+	CHECK(train->cur_speed == 0);
+
+	/* The blocker leaves the block: the signal clears and the waiting train passes it. */
+	blocker->tile = TileXY(5, 6);
+	blocker->rail_layer = RailLayer::Surface;
+	blocker->x_pos = TileX(blocker->tile) * TILE_SIZE + 8;
+	blocker->y_pos = TileY(blocker->tile) * TILE_SIZE + 8;
+	blocker->UpdatePosition();
+	UpdateSignalsOnSegment(Underground(16), DiagDirection::SW, METRO_OWNER);
+	CHECK(IsRailSignalGreen(signal, Trackdir::X_NE));
+	bool passed = false;
+	for (int i = 0; i < 400 && !passed; ++i) {
+		CallVehicleTicks();
+		passed = train->GetRailLocation() == Underground(19);
+	}
+	CHECK(passed);
+}
+
+TEST_CASE("Dragging places and removes underground signals at the chosen spacing", "[metro]")
+{
+	MetroFixture fixture;
+	REQUIRE(Command<Commands::BuildMetroSignalLong>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(25), Track::X,
+			SignalType::Block, SignalVariant::Semaphore, false, false, false, 2).Succeeded());
+	uint count = 0;
+	for (uint x = 15; x <= 25; ++x) {
+		const MetroCell *cell = GetMetroCell(TrackTile(x));
+		bool has = cell->HasSignalOnTrack(Track::X);
+		CHECK(has == ((x - 15) % 2 == 0));
+		if (has) {
+			CHECK(cell->GetSignalVariant(Track::X) == SignalVariant::Semaphore);
+			count++;
+		}
+	}
+	CHECK(count == 6);
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 12);
+
+	/* Autofill follows the track to its end in the dragged direction. */
+	REQUIRE(Command<Commands::RemoveMetroSignalLong>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(16), Track::X, true).Succeeded());
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.signal == 0);
 }

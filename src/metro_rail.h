@@ -16,6 +16,7 @@
 #include "tile_type.h"
 #include "track_type.h"
 #include "station_type.h"
+#include "signal_type.h"
 
 class CommandCost;
 
@@ -57,6 +58,8 @@ bool HasRailPathSignal(RailLocation location, Trackdir direction);
 bool IsRailOnewaySignalBlocking(RailLocation location, Trackdir direction);
 bool IsRailSignalGreen(RailLocation location, Trackdir direction);
 void SetRailPathSignalGreen(RailLocation location, Trackdir direction, bool green);
+SignalType GetRailSignalType(RailLocation location, Track track);
+void SetRailSignalGreen(RailLocation location, Trackdir direction, bool green);
 
 StationID GetRailStationAt(RailLocation location);
 uint GetRailPlatformLength(RailLocation location, DiagDirection direction = DiagDirection::Invalid);

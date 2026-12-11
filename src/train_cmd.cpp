@@ -3557,9 +3557,8 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 					std::optional<bool> layered_signal;
 					if (HasMetroRail() && bits.Count() == 1) {
 						Trackdir next_dir = TrackEnterdirToTrackdir(FindFirstTrack(bits), enterdir);
-						if (IsRailOnewaySignalBlocking(new_rail, next_dir) && new_rail.layer == RailLayer::Underground) {
-							layered_signal = false;
-						} else {
+						/* The back of a one-way signal is handled below like any red signal. */
+						if (!IsRailOnewaySignalBlocking(new_rail, next_dir)) {
 							layered_signal = TryReserveLayeredSignal(first, old_rail, v->GetVehicleTrackdir(), new_rail, next_dir);
 						}
 						if (layered_signal == true) {
@@ -3592,15 +3591,15 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						return false;
 					}
 
-					if (!underground && first->force_proceed != TFP_NONE && IsPlainRailTile(gp.new_tile) && HasSignals(gp.new_tile)) {
+					if (first->force_proceed != TFP_NONE && (underground || (IsPlainRailTile(gp.new_tile) && HasSignals(gp.new_tile)))) {
 						/* For each signal we find decrease the counter by one.
 						 * We start at two, so the first signal we pass decreases
 						 * this to one, then if we reach the next signal it is
 						 * decreased to zero and we won't pass that new signal. */
 						Trackdir dir = FindFirstTrackdir(trackdirbits);
-						if (HasSignalOnTrackdir(gp.new_tile, dir) ||
-								(HasSignalOnTrackdir(gp.new_tile, ReverseTrackdir(dir)) &&
-								GetSignalType(gp.new_tile, TrackdirToTrack(dir)) != SignalType::Path)) {
+						if (HasRailSignal(new_rail, dir) ||
+								(HasRailSignal(new_rail, ReverseTrackdir(dir)) &&
+								GetRailSignalType(new_rail, TrackdirToTrack(dir)) != SignalType::Path)) {
 							/* However, we do not want to be stopped by PBS signals
 							 * entered via the back. */
 							first->force_proceed = (first->force_proceed == TFP_SIGNAL) ? TFP_STUCK : TFP_NONE;
@@ -3616,25 +3615,26 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						/* Don't handle stuck trains here. */
 						if (first->flags.Test(VehicleRailFlag::Stuck)) return false;
 
-						if (!HasSignalOnTrackdir(gp.new_tile, ReverseTrackdir(i))) {
+						if (!HasRailSignal(new_rail, ReverseTrackdir(i))) {
 							first->cur_speed = 0;
 							first->subspeed = 0;
 							first->progress = 255; // make sure that every bit of acceleration will hit the signal again, so speed stays 0.
 							if (!_settings_game.pf.reverse_at_signals || ++first->wait_counter < _settings_game.pf.wait_oneway_signal * Ticks::DAY_TICKS * 2) return false;
-						} else if (HasSignalOnTrackdir(gp.new_tile, i)) {
+						} else if (HasRailSignal(new_rail, i)) {
 							first->cur_speed = 0;
 							first->subspeed = 0;
 							first->progress = 255; // make sure that every bit of acceleration will hit the signal again, so speed stays 0.
 							if (!_settings_game.pf.reverse_at_signals || ++first->wait_counter < _settings_game.pf.wait_twoway_signal * Ticks::DAY_TICKS * 2) {
 								DiagDirection exitdir = TrackdirToExitdir(i);
-								TileIndex o_tile = TileAddByDiagDir(gp.new_tile, exitdir);
+								RailLocation o_rail = HasMetroRail() ? MetroStep(new_rail, exitdir) : RailLocation{TileAddByDiagDir(gp.new_tile, exitdir)};
 
 								exitdir = ReverseDiagDir(exitdir);
 
 								/* check if a train is waiting on the other side */
-								if (!HasVehicleOnTile(o_tile, [&exitdir](const Vehicle *u) {
+								if (!HasVehicleOnTile(o_rail.tile, [&exitdir, &o_rail](const Vehicle *u) {
 										if (u->type != VehicleType::Train || u->vehstatus.Test(VehState::Crashed)) return false;
 										const Train *t = Train::From(u);
+										if (t->rail_layer != o_rail.layer) return false;
 
 										/* not front engine of a train, inside wormhole or depot, crashed */
 										if (!t->IsFrontEngine() || t->track.Any({Track::Wormhole, Track::Depot})) return false;
@@ -3650,7 +3650,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						 * reversing of stuck trains is disabled, don't reverse.
 						 * This does not apply if the reason for reversing is a one-way
 						 * signal blocking us, because a train would then be stuck forever. */
-						if (!_settings_game.pf.reverse_at_signals && !HasOnewaySignalBlockingTrackdir(gp.new_tile, i) &&
+						if (!_settings_game.pf.reverse_at_signals && !IsRailOnewaySignalBlocking(new_rail, i) &&
 								old_rail.layer == RailLayer::Surface && UpdateSignalsOnSegment(v->tile, enterdir, v->owner) == SigSegState::Path) {
 							first->wait_counter = 0;
 							return false;

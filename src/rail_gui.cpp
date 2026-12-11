@@ -9,6 +9,8 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_cmd.h"
+#include "metro_rail_internal.h"
 #include "gui.h"
 #include "station_base.h"
 #include "station_func.h"
@@ -238,7 +240,10 @@ static void PlaceRail_Station(TileIndex tile)
  */
 static void GenericPlaceSignals(TileIndex tile)
 {
-	TrackBits trackbits = TrackdirBitsToTrackBits(GetTileTrackStatus(tile, TransportType::Rail, RoadTramType::Invalid).trackdirs);
+	const bool underground = IsMetroViewActive();
+	const MetroCell *cell = underground ? GetMetroCell(tile) : nullptr;
+	TrackBits trackbits = underground ? (cell != nullptr ? cell->tracks : TrackBits{}) :
+			TrackdirBitsToTrackBits(GetTileTrackStatus(tile, TransportType::Rail, RoadTramType::Invalid).trackdirs);
 
 	if (trackbits.Any(TRACK_BIT_VERT)) { // N-S direction
 		trackbits = (_tile_fract_coords.x <= _tile_fract_coords.y) ? Track::Right : Track::Left;
@@ -251,11 +256,16 @@ static void GenericPlaceSignals(TileIndex tile)
 	Track track = FindFirstTrack(trackbits);
 
 	if (_remove_button_clicked) {
-		Command<Commands::RemoveSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, track);
+		if (underground) {
+			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, IsValidTrack(track) ? track : Track::X);
+		} else {
+			Command<Commands::RemoveSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, track);
+		}
 	} else {
 		/* Which signals should we cycle through? */
-		bool tile_has_signal = IsPlainRailTile(tile) && IsValidTrack(track) && HasSignalOnTrack(tile, track);
-		SignalType cur_signal_on_tile = tile_has_signal ? GetSignalType(tile, track) : _cur_signal_type;
+		bool tile_has_signal = underground ? (cell != nullptr && IsValidTrack(track) && cell->HasSignalOnTrack(track)) :
+				IsPlainRailTile(tile) && IsValidTrack(track) && HasSignalOnTrack(tile, track);
+		SignalType cur_signal_on_tile = tile_has_signal ? (underground ? cell->GetSignalType(track) : GetSignalType(tile, track)) : _cur_signal_type;
 		SignalType cycle_start;
 		SignalType cycle_end;
 
@@ -276,7 +286,15 @@ static void GenericPlaceSignals(TileIndex tile)
 			}
 		}
 
-		if (FindWindowById(WindowClass::BuildSignal, 0) != nullptr) {
+		if (underground) {
+			if (!IsValidTrack(track)) track = Track::X; // The command reports the missing track.
+			bool sig_gui = FindWindowById(WindowClass::BuildSignal, 0) != nullptr;
+			SignalType sigtype = sig_gui ? _cur_signal_type : _settings_client.gui.default_signal_type;
+			SignalVariant sigvar = sig_gui ? _cur_signal_variant : (TimerGameCalendar::year < _settings_client.gui.semaphore_build_before ? SignalVariant::Semaphore : SignalVariant::Electric);
+			bool convert = sig_gui && _convert_signal_button;
+			Command<Commands::BuildMetroSignal>::Post(convert ? STR_ERROR_SIGNAL_CAN_T_CONVERT_SIGNALS_HERE : STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL,
+				tile, track, sigtype, sigvar, convert, false, IsCtrlPressed(), cycle_start, cycle_end, 0, 0);
+		} else if (FindWindowById(WindowClass::BuildSignal, 0) != nullptr) {
 			/* signal GUI is used */
 			Command<Commands::BuildSignal>::Post(_convert_signal_button ? STR_ERROR_SIGNAL_CAN_T_CONVERT_SIGNALS_HERE : STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL,
 				tile, track, _cur_signal_type, _cur_signal_variant, _convert_signal_button, false, IsCtrlPressed(), cycle_start, cycle_end, 0, 0);
@@ -433,6 +451,21 @@ static void HandleAutoSignalPlacement()
 
 	/* _settings_client.gui.drag_signals_density is given as a parameter such that each user
 	 * in a network game can specify their own signal density */
+	if (IsMetroViewActive()) {
+		TileIndex start = TileVirtXY(_thd.selstart.x, _thd.selstart.y);
+		TileIndex end = TileVirtXY(_thd.selend.x, _thd.selend.y);
+		if (_remove_button_clicked) {
+			Command<Commands::RemoveMetroSignalLong>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, start, end, track, IsCtrlPressed());
+		} else {
+			bool sig_gui = FindWindowById(WindowClass::BuildSignal, 0) != nullptr;
+			SignalType sigtype = sig_gui ? _cur_signal_type : _settings_client.gui.default_signal_type;
+			SignalVariant sigvar = sig_gui ? _cur_signal_variant : (TimerGameCalendar::year < _settings_client.gui.semaphore_build_before ? SignalVariant::Semaphore : SignalVariant::Electric);
+			Command<Commands::BuildMetroSignalLong>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL,
+					start, end, track, sigtype, sigvar, false, IsCtrlPressed(), !_settings_client.gui.drag_signals_fixed_distance, _settings_client.gui.drag_signals_density);
+		}
+		return;
+	}
+
 	if (_remove_button_clicked) {
 		Command<Commands::RemoveSignalLong>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL,
 				TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y), track, IsCtrlPressed());
@@ -563,7 +596,6 @@ struct BuildRailToolbarWindow : Window {
 			/* The tools change behaviour, so stop the current one. */
 			if (_thd.GetCallbackWnd() == this) ResetObjectToPlace();
 			CloseWindowById(WindowClass::BuildStation, TransportType::Rail);
-			CloseWindowById(WindowClass::BuildSignal, TransportType::Rail);
 			CloseWindowById(WindowClass::BuildDepot, TransportType::Rail);
 			CloseWindowById(WindowClass::BuildWaypoint, TransportType::Rail);
 			CloseWindowById(WindowClass::JoinStation, 0);
@@ -703,7 +735,7 @@ struct BuildRailToolbarWindow : Window {
 		this->last_user_action = widget;
 		bool started = HandlePlacePushButton(this, widget, this->GetCursorForWidget(widget), this->GetHighLightStyleForWidget(widget));
 
-		if (this->underground) widget = INVALID_WIDGET; // Underground tools have no pickers.
+		if (this->underground && widget != WID_RAT_BUILD_SIGNALS) widget = INVALID_WIDGET; // Underground tools have no pickers but the signal one.
 		switch (widget) {
 			case WID_RAT_BUILD_DEPOT:
 				if (started) {
@@ -752,10 +784,6 @@ struct BuildRailToolbarWindow : Window {
 
 				case WID_RAT_BUILD_STATION:
 					VpStartPlaceSizing(tile, _remove_button_clicked ? VPM_X_AND_Y : VPM_X_OR_Y, _remove_button_clicked ? DDSP_REMOVE_STATION : DDSP_BUILD_STATION);
-					return;
-
-				case WID_RAT_BUILD_SIGNALS:
-					PlaceMetroSignal(tile, _remove_button_clicked);
 					return;
 
 				case WID_RAT_BUILD_TUNNEL:
@@ -855,6 +883,10 @@ struct BuildRailToolbarWindow : Window {
 				case DDSP_BUILD_STATION:
 				case DDSP_REMOVE_STATION:
 					PlaceMetroStation(start_tile, end_tile, _remove_button_clicked);
+					break;
+
+				case DDSP_BUILD_SIGNALS:
+					HandleAutoSignalPlacement();
 					break;
 
 				default: break;

@@ -14,6 +14,7 @@
 #include "command_type.h"
 #include "direction_type.h"
 #include "track_type.h"
+#include "signal_type.h"
 #include "cargo_type.h"
 #include "engine_type.h"
 #include "network/network_type.h"
@@ -23,8 +24,12 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track
 CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track track);
 CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction);
 CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile);
-CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction, bool one_way);
-CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction);
+CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Track track, SignalType sigtype, SignalVariant sigvar, bool convert_signal,
+		bool skip_existing_signals, bool ctrl_pressed, SignalType cycle_start, SignalType cycle_stop, uint8_t num_dir_cycle, uint8_t signals_copy);
+CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Track track);
+CommandCost CmdBuildMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, SignalType sigtype, SignalVariant sigvar,
+		bool mode, bool autofill, bool minimise_gaps, uint8_t signal_density);
+CommandCost CmdRemoveMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, bool autofill);
 
 CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track);
 CommandCost CmdRemoveMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track);
@@ -41,6 +46,8 @@ DEF_CMD_TRAIT(Commands::RemoveMetroSignal, CmdRemoveMetroSignal, CommandFlags{},
 
 DEF_CMD_TRAIT(Commands::BuildMetroStation, CmdBuildMetroStation, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroStation, CmdRemoveMetroStation, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroSignalLong, CmdBuildMetroSignalTrack, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroSignalLong, CmdRemoveMetroSignalTrack, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroTrackLong, CmdBuildMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrackLong, CmdRemoveMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
 

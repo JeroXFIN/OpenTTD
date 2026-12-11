@@ -152,7 +152,10 @@ TrackStatus GetMetroTrackStatus(RailLocation location, DiagDirection side)
 		TrackdirBits directions = TrackBitsToTrackdirBits(cell->tracks);
 		TrackdirBits red = cell->signals;
 		red.Reset(cell->green);
-		for (Trackdir td : cell->one_way) red.Set(ReverseTrackdir(td));
+		/* Like surface rail, the back of a signal blocks unless it is a two-way path signal. */
+		for (Trackdir td : cell->signals) {
+			if (!cell->signals.Test(ReverseTrackdir(td)) && cell->GetSignalType(TrackdirToTrack(td)) != SignalType::Path) red.Set(ReverseTrackdir(td));
+		}
 		return {directions, red};
 	}
 	if (!IsValidTile(location.tile)) return {};
@@ -218,14 +221,32 @@ bool HasRailSignal(RailLocation location, Trackdir direction)
 bool HasRailPathSignal(RailLocation location, Trackdir direction)
 {
 	if (location.layer == RailLayer::Surface) return HasPbsSignalOnTrackdir(location.tile, direction);
-	return HasRailSignal(location, direction);
+	const MetroCell *cell = FindMetroCell(location.tile);
+	return cell != nullptr && cell->signals.Test(direction) && IsPbsSignal(cell->GetSignalType(TrackdirToTrack(direction)));
 }
 
 bool IsRailOnewaySignalBlocking(RailLocation location, Trackdir direction)
 {
 	if (location.layer == RailLayer::Surface) return HasOnewaySignalBlockingTrackdir(location.tile, direction);
 	const MetroCell *cell = FindMetroCell(location.tile);
-	return cell != nullptr && cell->one_way.Test(ReverseTrackdir(direction));
+	return cell != nullptr && cell->signals.Test(ReverseTrackdir(direction)) && !cell->signals.Test(direction) &&
+			cell->GetSignalType(TrackdirToTrack(direction)) != SignalType::Path;
+}
+
+SignalType GetRailSignalType(RailLocation location, Track track)
+{
+	if (location.layer == RailLayer::Surface) return GetSignalType(location.tile, track);
+	return _metro_cells.at(location.tile).GetSignalType(track);
+}
+
+void SetRailSignalGreen(RailLocation location, Trackdir direction, bool green)
+{
+	if (location.layer == RailLayer::Surface) {
+		SetSignalStateByTrackdir(location.tile, direction, green ? SignalState::Green : SignalState::Red);
+	} else {
+		_metro_cells.at(location.tile).green.Set(direction, green);
+	}
+	MarkTileDirtyByTile(location.tile);
 }
 
 bool IsRailSignalGreen(RailLocation location, Trackdir direction)
@@ -238,12 +259,7 @@ bool IsRailSignalGreen(RailLocation location, Trackdir direction)
 void SetRailPathSignalGreen(RailLocation location, Trackdir direction, bool green)
 {
 	assert(HasRailPathSignal(location, direction));
-	if (location.layer == RailLayer::Surface) {
-		SetSignalStateByTrackdir(location.tile, direction, green ? SignalState::Green : SignalState::Red);
-		MarkTileDirtyByTile(location.tile);
-	} else {
-		_metro_cells.at(location.tile).green.Set(direction, green);
-	}
+	SetRailSignalGreen(location, direction, green);
 }
 
 TrackBits GetMetroTrackReservation(TileIndex tile)
@@ -488,49 +504,257 @@ CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile)
 	return {ExpensesType::Construction, _price[Price::ClearTunnel] * (portal.ramp_length + 1)};
 }
 
-CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction, bool one_way)
+/** Signal directions on a track: bit 1 along the track's first trackdir, bit 0 against it, as surface CycleSignalSide counts them. */
+static uint8_t GetMetroSignalDirs(const MetroCell &cell, Track track)
 {
-	if (!CanBuildMetro() || !IsValidTrackdir(direction) || !IsMetroCoordinate(tile)) return CMD_ERROR;
-	MetroCell *cell = FindMetroCell(tile);
-	if (cell == nullptr || !cell->tracks.Test(TrackdirToTrack(direction)) || TracksOverlap(cell->tracks) ||
-			cell->station != StationID::Invalid() || cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_NO_SUITABLE_RAILROAD_TRACK);
-	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
-	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
-	if (cell->signals.Test(direction)) return CommandCost(STR_ERROR_ALREADY_BUILT);
-	Trackdir reverse = ReverseTrackdir(direction);
-	if (cell->one_way.Test(reverse) || (one_way && cell->signals.Test(reverse))) return CMD_ERROR;
-
-	if (flags.Test(DoCommandFlag::Execute)) {
-		cell->signals.Set(direction);
-		cell->one_way.Set(direction, one_way);
-		Company::Get(cell->owner)->infrastructure.signal++;
-		DirtyCompanyInfrastructureWindows(cell->owner);
-		YapfNotifyTrackLayoutChange(tile, TrackdirToTrack(direction));
-		MarkTileDirtyByTile(tile);
-		RefreshRailTrackSignals({tile, RailLayer::Underground}, TrackdirToTrack(direction), cell->owner);
-	}
-	return {ExpensesType::Construction, _price[Price::BuildSignals]};
+	Trackdir along = TrackToTrackdir(track);
+	return (cell.signals.Test(along) ? 2 : 0) | (cell.signals.Test(ReverseTrackdir(along)) ? 1 : 0);
 }
 
-CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction)
+static void SetMetroSignalDirs(MetroCell &cell, Track track, uint8_t dirs)
 {
-	if (!Company::IsValidID(_current_company) || !IsValidTrackdir(direction) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	Trackdir along = TrackToTrackdir(track);
+	cell.signals.Set(along, HasBit(dirs, 1));
+	cell.signals.Set(ReverseTrackdir(along), HasBit(dirs, 0));
+	cell.green &= cell.signals;
+}
+
+/**
+ * Build, cycle or convert underground signals, with the same options as CmdBuildSingleSignal.
+ * @param signals_copy Signal directions to copy when dragging, as GetMetroSignalDirs gives them; 0 when not copying.
+ */
+CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Track track, SignalType sigtype, SignalVariant sigvar, bool convert_signal,
+		bool skip_existing_signals, bool ctrl_pressed, SignalType cycle_start, SignalType cycle_stop, uint8_t num_dir_cycle, uint8_t signals_copy)
+{
+	if (!Company::IsValidID(_current_company) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (sigtype >= SignalType::End || sigvar >= SignalVariant::End) return CMD_ERROR;
+	if (cycle_start > cycle_stop || cycle_stop >= SignalType::End || signals_copy > 3) return CMD_ERROR;
+
+	if (ctrl_pressed) sigvar = (sigvar == SignalVariant::Electric ? SignalVariant::Semaphore : SignalVariant::Electric);
+
 	MetroCell *cell = FindMetroCell(tile);
-	if (cell == nullptr || !cell->signals.Test(direction)) return CMD_ERROR;
+	if (cell == nullptr || !cell->tracks.Test(track)) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
+	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
+	if (TracksOverlap(cell->tracks) || cell->station != StationID::Invalid() || cell->downhill != DiagDirection::Invalid) {
+		return CommandCost(STR_ERROR_NO_SUITABLE_RAILROAD_TRACK);
+	}
+
+	bool has_signal = cell->HasSignalOnTrack(track);
+	if (skip_existing_signals && has_signal) return CommandCost();
+	if (convert_signal && !has_signal) return CommandCost(STR_ERROR_THERE_ARE_NO_SIGNALS);
+	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+
+	CommandCost cost;
+	if (!has_signal) {
+		cost = CommandCost(ExpensesType::Construction, _price[Price::BuildSignals]);
+	} else if ((signals_copy != 0 && sigvar != cell->GetSignalVariant(track)) ||
+			(convert_signal && (ctrl_pressed || cell->GetSignalVariant(track) != sigvar))) {
+		/* Changing between lights and semaphores costs money; type and direction changes are free. */
+		cost = CommandCost(ExpensesType::Construction, _price[Price::BuildSignals] + _price[Price::ClearSignals]);
+	}
+
+	if (flags.Test(DoCommandFlag::Execute)) {
+		Company *company = Company::Get(cell->owner);
+		company->infrastructure.signal -= cell->signals.Count();
+
+		uint8_t dirs = GetMetroSignalDirs(*cell, track);
+		auto keep_one_way_for_path = [&](SignalType type) {
+			if (IsPbsSignal(type) && dirs == 3) dirs = 2;
+		};
+		if (signals_copy != 0) {
+			dirs = signals_copy;
+			cell->SetSignalType(track, sigtype);
+			cell->SetSignalVariant(track, sigvar);
+		} else if (!has_signal) {
+			dirs = IsPbsSignal(sigtype) ? 2 : 3;
+			cell->SetSignalType(track, sigtype);
+			cell->SetSignalVariant(track, sigvar);
+			while (num_dir_cycle-- > 0) {
+				if (--dirs == 0) dirs = IsPbsSignal(sigtype) ? 2 : 3;
+			}
+		} else if (convert_signal) {
+			if (ctrl_pressed) {
+				cell->SetSignalVariant(track, cell->GetSignalVariant(track) == SignalVariant::Electric ? SignalVariant::Semaphore : SignalVariant::Electric);
+			} else {
+				cell->SetSignalType(track, sigtype);
+				cell->SetSignalVariant(track, sigvar);
+				keep_one_way_for_path(sigtype);
+			}
+		} else if (ctrl_pressed) {
+			/* Cycle the signal type between cycle_start and cycle_stop. */
+			SignalType next = static_cast<SignalType>(to_underlying(cell->GetSignalType(track)) + 1);
+			if (next < cycle_start || next > cycle_stop) next = cycle_start;
+			cell->SetSignalType(track, next);
+			keep_one_way_for_path(next);
+		} else {
+			/* Cycle the signal side: both -> one -> other -> both; path signals skip both. */
+			if (--dirs == 0) dirs = IsPbsSignal(cell->GetSignalType(track)) ? 2 : 3;
+		}
+		SetMetroSignalDirs(*cell, track, dirs);
+
+		/* Path signals are red until a train reserves through them; block signals are set by their blocks. */
+		TrackdirBits on_track = TrackToTrackdirBits(track);
+		cell->green.Reset(on_track);
+		if (!IsPbsSignal(cell->GetSignalType(track))) cell->green |= cell->signals & on_track;
+
+		company->infrastructure.signal += cell->signals.Count();
+		DirtyCompanyInfrastructureWindows(cell->owner);
+		YapfNotifyTrackLayoutChange(tile, track);
+		MarkTileDirtyByTile(tile);
+		RefreshRailTrackSignals({tile, RailLayer::Underground}, track, cell->owner);
+	}
+	return cost;
+}
+
+CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Track track)
+{
+	if (!Company::IsValidID(_current_company) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	MetroCell *cell = FindMetroCell(tile);
+	if (cell == nullptr || !cell->tracks.Test(track)) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
+	if (!cell->HasSignalOnTrack(track)) return CommandCost(STR_ERROR_THERE_ARE_NO_SIGNALS);
 	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
 	if (IsOccupiedOrReserved({tile, RailLayer::Underground})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 
 	if (flags.Test(DoCommandFlag::Execute)) {
-		cell->signals.Reset(direction);
-		cell->one_way.Reset(direction);
-		cell->green.Reset(direction);
-		Company::Get(cell->owner)->infrastructure.signal--;
+		Company *company = Company::Get(cell->owner);
+		company->infrastructure.signal -= cell->signals.Count();
+		SetMetroSignalDirs(*cell, track, 0);
+		cell->SetSignalType(track, SignalType::Block);
+		cell->SetSignalVariant(track, SignalVariant::Electric);
+		company->infrastructure.signal += cell->signals.Count();
 		DirtyCompanyInfrastructureWindows(cell->owner);
-		YapfNotifyTrackLayoutChange(tile, TrackdirToTrack(direction));
+		YapfNotifyTrackLayoutChange(tile, track);
 		MarkTileDirtyByTile(tile);
-		RefreshRailTrackSignals({tile, RailLayer::Underground}, TrackdirToTrack(direction), cell->owner);
+		RefreshRailTrackSignals({tile, RailLayer::Underground}, track, cell->owner);
 	}
 	return {ExpensesType::Construction, _price[Price::ClearSignals]};
+}
+
+/** Follow underground track to the next cell for signal autofill; stops at junctions, ramps, stations and, when building, existing signals. */
+static bool AdvanceMetroSignalAutoFill(TileIndex &tile, Trackdir &trackdir, bool remove)
+{
+	tile = AddTileIndexDiffCWrap(tile, _trackdelta[trackdir]);
+	if (tile == INVALID_TILE) return false;
+	const MetroCell *cell = FindMetroCell(tile);
+	if (cell == nullptr || TracksOverlap(cell->tracks) || cell->downhill != DiagDirection::Invalid || cell->station != StationID::Invalid()) return false;
+
+	TrackdirBits trackdirs = TrackBitsToTrackdirBits(cell->tracks) & TrackdirReachesTrackdirs(trackdir);
+	if (trackdirs.Count() != 1) return false;
+	trackdir = FindFirstTrackdir(trackdirs);
+	return remove || !cell->HasSignalOnTrack(TrackdirToTrack(trackdir));
+}
+
+/** Build or remove signals along a dragged stretch of underground track, like CmdSignalTrackHelper. */
+static CommandCost MetroSignalTrackHelper(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, SignalType sigtype, SignalVariant sigvar,
+		bool mode, bool remove, bool autofill, bool minimise_gaps, int signal_density)
+{
+	if (!IsValidTile(tile) || !IsValidTile(end_tile) || !IsValidTrack(track)) return CMD_ERROR;
+	if (signal_density == 0 || signal_density > 20) return CMD_ERROR;
+	if (!remove && (sigtype >= SignalType::End || sigvar >= SignalVariant::End)) return CMD_ERROR;
+
+	const MetroCell *start_cell = FindMetroCell(tile);
+	if (start_cell == nullptr) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
+
+	signal_density *= TILE_AXIAL_DISTANCE;
+	Trackdir trackdir = TrackToTrackdir(track);
+	CommandCost ret = ValidateAutoDrag(&trackdir, tile, end_tile);
+	if (ret.Failed()) return ret;
+	track = TrackdirToTrack(trackdir);
+	if (!start_cell->tracks.Test(track)) return CMD_ERROR;
+	const TileIndex start_tile = tile;
+	const Trackdir start_trackdir = trackdir;
+
+	/* Copy the style of a signal on the first tile; otherwise drag two-way block or one-way path signals. */
+	bool along = true;
+	bool against = !IsPbsSignal(sigtype);
+	if (start_cell->HasSignalOnTrack(track)) {
+		along = start_cell->signals.Test(trackdir);
+		against = start_cell->signals.Test(ReverseTrackdir(trackdir));
+		sigvar = start_cell->GetSignalVariant(track);
+		sigtype = start_cell->GetSignalType(track);
+		if (sigtype == SignalType::Entry || sigtype == SignalType::Exit) sigtype = SignalType::Block;
+	}
+
+	int signal_ctr = 0;
+	int last_used_ctr = -signal_density;
+	int last_suitable_ctr = 0;
+	TileIndex last_suitable_tile = INVALID_TILE;
+	Trackdir last_suitable_trackdir = Trackdir::Invalid;
+	CommandCost total_cost(ExpensesType::Construction);
+	CommandCost last_error = CMD_ERROR;
+	bool had_success = false;
+	auto build_signal = [&](TileIndex at, Trackdir td, bool test_only) {
+		Track at_track = TrackdirToTrack(td);
+		bool first_is_along = td == TrackToTrackdir(at_track);
+		uint8_t dirs = 0;
+		if (along) dirs |= first_is_along ? 2 : 1;
+		if (against) dirs |= first_is_along ? 1 : 2;
+
+		DoCommandFlags do_flags = test_only ? DoCommandFlags{flags}.Reset(DoCommandFlag::Execute) : flags;
+		CommandCost result = remove ? Command<Commands::RemoveMetroSignal>::Do(do_flags, at, at_track) :
+				Command<Commands::BuildMetroSignal>::Do(do_flags, at, at_track, sigtype, sigvar, false, signal_ctr == 0, mode, SignalType::Block, SignalType::Block, 0, dirs);
+		if (test_only) return result.Succeeded();
+		if (result.Succeeded()) {
+			had_success = true;
+			total_cost.AddCost(result.GetCost());
+		} else if (result.GetErrorMessage() != STR_ERROR_THERE_IS_NO_RAILROAD_TRACK || last_error.GetErrorMessage() == INVALID_STRING_ID) {
+			last_error = result;
+		}
+		return result.Succeeded();
+	};
+
+	for (;;) {
+		if (remove) {
+			build_signal(tile, trackdir, false);
+		} else if (minimise_gaps) {
+			if (signal_ctr > last_used_ctr + signal_density && last_suitable_tile != INVALID_TILE) {
+				if (build_signal(last_suitable_tile, last_suitable_trackdir, false)) {
+					last_suitable_tile = INVALID_TILE;
+					last_used_ctr = last_suitable_ctr;
+				}
+			}
+			if (signal_ctr == last_used_ctr + signal_density) {
+				if (build_signal(tile, trackdir, false)) {
+					last_used_ctr = signal_ctr;
+					last_suitable_tile = INVALID_TILE;
+				}
+			} else if (build_signal(tile, trackdir, true)) {
+				last_suitable_tile = tile;
+				last_suitable_ctr = signal_ctr;
+				last_suitable_trackdir = trackdir;
+			}
+		} else if (signal_ctr >= last_used_ctr + signal_density) {
+			build_signal(tile, trackdir, false);
+			last_used_ctr = signal_ctr;
+		}
+
+		signal_ctr += IsDiagonalTrackdir(trackdir) ? TILE_AXIAL_DISTANCE : TILE_CORNER_DISTANCE;
+		if (autofill) {
+			if (!AdvanceMetroSignalAutoFill(tile, trackdir, remove)) break;
+			if (tile == start_tile && trackdir == start_trackdir) break;
+		} else {
+			if (tile == end_tile) break;
+			tile = AddTileIndexDiffCWrap(tile, _trackdelta[trackdir]);
+			if (tile == INVALID_TILE) break;
+			if (!IsDiagonalTrackdir(trackdir)) trackdir = GetOtherTrackdir(trackdir);
+		}
+	}
+
+	if (!remove && minimise_gaps && signal_ctr > last_used_ctr + signal_density && last_suitable_tile != INVALID_TILE) {
+		build_signal(last_suitable_tile, last_suitable_trackdir, false);
+	}
+	return had_success ? total_cost : last_error;
+}
+
+CommandCost CmdBuildMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, SignalType sigtype, SignalVariant sigvar,
+		bool mode, bool autofill, bool minimise_gaps, uint8_t signal_density)
+{
+	return MetroSignalTrackHelper(flags, tile, end_tile, track, sigtype, sigvar, mode, false, autofill, minimise_gaps, signal_density);
+}
+
+CommandCost CmdRemoveMetroSignalTrack(DoCommandFlags flags, TileIndex tile, TileIndex end_tile, Track track, bool autofill)
+{
+	return MetroSignalTrackHelper(flags, tile, end_tile, track, SignalType::Block, SignalVariant::Electric, false, true, autofill, false, 1);
 }
 
 StationID GetRailStationAt(RailLocation location)
@@ -661,8 +885,15 @@ void ValidateMetroRailAfterLoad()
 		if (cell.railtype >= RAILTYPE_END) SlErrorCorrupt("Metro cell with invalid rail type");
 		if ((cell.reservation & cell.tracks) != cell.reservation || TracksOverlap(cell.reservation)) SlErrorCorrupt("Metro cell with invalid reservation");
 		TrackdirBits trackdirs = TrackBitsToTrackdirBits(cell.tracks);
-		if ((cell.signals & trackdirs) != cell.signals || (cell.one_way & cell.signals) != cell.one_way || (cell.green & cell.signals) != cell.green) {
+		if ((cell.signals & trackdirs) != cell.signals || (cell.green & cell.signals) != cell.green ||
+				(cell.semaphores & cell.tracks) != cell.semaphores || cell.signal_types >= (1U << 18)) {
 			SlErrorCorrupt("Metro cell with invalid signals");
+		}
+		for (Track track : cell.tracks) {
+			if (cell.GetSignalType(track) >= SignalType::End) SlErrorCorrupt("Metro cell with invalid signal type");
+		}
+		if (cell.signals.Any() && (TracksOverlap(cell.tracks) || cell.station != StationID::Invalid() || cell.downhill != DiagDirection::Invalid)) {
+			SlErrorCorrupt("Metro signal on unsuitable track");
 		}
 		if (cell.downhill != DiagDirection::Invalid && (!IsValidDiagDirection(cell.downhill) || cell.tracks != TrackBits{DiagDirToDiagTrack(cell.downhill)})) {
 			SlErrorCorrupt("Metro ramp cell with invalid grade");

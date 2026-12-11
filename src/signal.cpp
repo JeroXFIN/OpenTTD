@@ -14,7 +14,8 @@
 #include "vehicle_func.h"
 #include "viewport_func.h"
 #include "train.h"
-#include "metro_rail.h"
+#include "metro_rail_internal.h"
+#include "pbs.h"
 #include "company_base.h"
 
 #include "table/signal_data.h"
@@ -295,10 +296,11 @@ static SigFlags ExploreSegment(Owner owner)
 
 		if (location.layer == RailLayer::Underground) {
 			if (!IsValidDiagDirection(enterdir) || GetMetroRailOwner(location) != owner) continue;
-			TrackBits tracks = GetMetroTrackBits(location);
-			if (tracks == TRACK_BIT_HORZ || tracks == TRACK_BIT_VERT) tracks &= _enterdir_to_trackbits[enterdir];
-			TrackBits reachable = tracks & _enterdir_to_trackbits[enterdir];
-			if (reachable.None()) continue;
+			const MetroCell *cell = GetMetroCell(tile);
+			TrackBits tracks = cell->tracks;
+			TrackBits tracks_masked = tracks & _enterdir_to_trackbits[enterdir];
+			if (tracks == TRACK_BIT_HORZ || tracks == TRACK_BIT_VERT) tracks = tracks_masked;
+			if (tracks_masked.None()) continue;
 
 			if (!flags.Test(SigFlag::Train) && HasVehicleOnTile(tile, [&](const Vehicle *vehicle) {
 				if (vehicle->type != VehicleType::Train) return false;
@@ -308,17 +310,31 @@ static SigFlags ExploreSegment(Owner owner)
 			})) flags.Set(SigFlag::Train);
 			if (tracks.Count() > 1) flags.Set(SigFlag::Split);
 
-			bool at_signal = false;
-			for (Trackdir direction : TrackBitsToTrackdirBits(reachable) & _enterdir_to_trackdirbits[enterdir]) {
-				if (!HasRailSignal(location, direction) && !HasRailSignal(location, ReverseTrackdir(direction))) continue;
-				at_signal = true;
-				flags.Set(SigFlag::Pbs);
-				if (HasRailSignal(location, ReverseTrackdir(direction))) {
+			/* Signals sit only on cells without crossing tracks, so one track is reachable here. */
+			if (Track track = FindFirstTrack(tracks_masked); cell->HasSignalOnTrack(track)) {
+				SignalType sig = cell->GetSignalType(track);
+				Trackdir trackdir = (TrackToTrackdirBits(track) & _enterdir_to_trackdirbits[enterdir]).GetNthSetBit(0).value();
+				Trackdir reversedir = ReverseTrackdir(trackdir);
+				/* The signal facing into this block is one of its entries and takes its aspect from it. */
+				if (cell->signals.Test(reversedir)) {
+					if (IsPbsSignal(sig)) flags.Set(SigFlag::Pbs);
 					if (flags.Test(SigFlag::Enter)) flags.Set(SigFlag::MultiEnter);
 					flags.Set(SigFlag::Enter);
+					if (!_tbuset.Add(location, reversedir)) return flags | SigFlag::Full;
 				}
+				if (cell->signals.Test(trackdir) && sig == SignalType::Path) flags.Set(SigFlag::Pbs);
+
+				/* A presignal exit leading out of this block. */
+				if (!flags.Test(SigFlag::MultiGreen) && (sig == SignalType::Exit || sig == SignalType::Combo) && cell->signals.Test(trackdir)) {
+					if (flags.Test(SigFlag::Exit)) flags.Set(SigFlag::MultiExit);
+					flags.Set(SigFlag::Exit);
+					if (cell->green.Test(trackdir)) {
+						if (flags.Test(SigFlag::Green)) flags.Set(SigFlag::MultiGreen);
+						flags.Set(SigFlag::Green);
+					}
+				}
+				continue;
 			}
-			if (at_signal) continue;
 
 			for (DiagDirection dir : EnumRange(DiagDirection::End)) {
 				if (dir == enterdir || !tracks.Any(_enterdir_to_trackbits[dir])) continue;
@@ -467,48 +483,46 @@ static void UpdateSignalsAroundSegment(SigFlags flags)
 	Trackdir trackdir = Trackdir::Invalid;
 
 	while (_tbuset.Get(&location, &trackdir)) {
-		TileIndex tile = location.tile;
-		assert(HasSignalOnTrackdir(tile, trackdir));
+		assert(HasRailSignal(location, trackdir));
 
 		Track track = TrackdirToTrack(trackdir);
-		SignalType sig = GetSignalType(tile, track);
-		SignalState newstate = SignalState::Green;
+		SignalType sig = GetRailSignalType(location, track);
+		bool green = true;
 
 		/* Signal state of reserved path signals is handled by the reserve/unreserve process. */
-		if (IsPbsSignal(sig) && GetRailReservationTrackBits(tile).Test(track)) continue;
+		if (IsPbsSignal(sig) && GetReservedTrackbits(location).Test(track)) continue;
 
 		/* determine whether the new state is red */
 		if (flags.Test(SigFlag::Train)) {
 			/* train in the segment */
-			newstate = SignalState::Red;
+			green = false;
 		} else if (IsPbsSignal(sig) && flags.Any({SigFlag::Split, SigFlag::MultiEnter})) {
 			/* Turn path signals red if the segment has a junction or more than one way in. */
-			newstate = SignalState::Red;
+			green = false;
 		} else {
 			/* is it a bidir combo? - then do not count its other signal direction as exit */
-			if (sig == SignalType::Combo && HasSignalOnTrackdir(tile, ReverseTrackdir(trackdir))) {
+			if (sig == SignalType::Combo && HasRailSignal(location, ReverseTrackdir(trackdir))) {
 				/* at least one more exit */
 				if (flags.Test(SigFlag::MultiExit) &&
 						/* no green exit */
 						(!flags.Test(SigFlag::Green) ||
 						/* only one green exit, and it is this one - so all other exits are red */
-						(!flags.Test(SigFlag::MultiGreen) && GetSignalStateByTrackdir(tile, ReverseTrackdir(trackdir)) == SignalState::Green))) {
-					newstate = SignalState::Red;
+						(!flags.Test(SigFlag::MultiGreen) && IsRailSignalGreen(location, ReverseTrackdir(trackdir))))) {
+					green = false;
 				}
 			} else { // entry, at least one exit, no green exit
-				if (IsPresignalEntry(tile, TrackdirToTrack(trackdir)) && flags.Test(SigFlag::Exit) && !flags.Test(SigFlag::Green)) newstate = SignalState::Red;
+				if ((sig == SignalType::Entry || sig == SignalType::Combo) && flags.Test(SigFlag::Exit) && !flags.Test(SigFlag::Green)) green = false;
 			}
 		}
 
 		/* only when the state changes */
-		if (newstate != GetSignalStateByTrackdir(tile, trackdir)) {
-			if (IsPresignalExit(tile, TrackdirToTrack(trackdir))) {
+		if (green != IsRailSignalGreen(location, trackdir)) {
+			if (sig == SignalType::Exit || sig == SignalType::Combo) {
 				/* for pre-signal exits, add block to the global set */
 				DiagDirection exitdir = TrackdirToExitdir(ReverseTrackdir(trackdir));
-				_globset.Add({tile}, exitdir); // do not check for full global set, first update all signals
+				_globset.Add(location, exitdir); // do not check for full global set, first update all signals
 			}
-			SetSignalStateByTrackdir(tile, trackdir, newstate);
-			MarkTileDirtyByTile(tile);
+			SetRailSignalGreen(location, trackdir, green);
 		}
 	}
 

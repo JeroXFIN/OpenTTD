@@ -22,7 +22,32 @@ namespace {
 struct MetroCellRecord {
 	TileIndex tile = INVALID_TILE;
 	MetroCell cell{};
+	TrackdirBits one_way{}; ///< One-way path signals, as saves before signal types stored them.
+	uint32_t signal_types = UINT32_MAX; ///< Left unset by saves from before signal types.
 };
+
+/** Pack a cell's signal options into the record. One-way path signals are also written the old way, so earlier builds still read them. */
+MetroCellRecord MakeMetroCellRecord(TileIndex tile, const MetroCell &cell)
+{
+	MetroCellRecord record{tile, cell, {}, cell.signal_types};
+	for (Trackdir td : cell.signals) {
+		if (cell.GetSignalType(TrackdirToTrack(td)) == SignalType::PathOneWay) record.one_way.Set(td);
+	}
+	return record;
+}
+
+/** Unpack signal options, giving signals from before signal types the path signals they were. */
+void ApplyMetroSignalRecord(MetroCellRecord &record)
+{
+	if (record.signal_types != UINT32_MAX) {
+		record.cell.signal_types = record.signal_types;
+		return;
+	}
+	record.cell.signal_types = 0;
+	for (Track track : TrackdirBitsToTrackBits(record.cell.signals)) {
+		record.cell.SetSignalType(track, record.one_way.Any(TrackToTrackdirBits(track)) ? SignalType::PathOneWay : SignalType::Path);
+	}
+}
 
 const SaveLoad _metro_cell_desc[] = {
 	SaveLoad::Variable<VarFileType::U32>("tile", SLE_OBJECT_ADDRESS(MetroCellRecord, tile)),
@@ -34,8 +59,10 @@ const SaveLoad _metro_cell_desc[] = {
 	SaveLoad::Variable<VarFileType::I32>("high_z", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.high_z)),
 	SaveLoad::Variable<VarFileType::U32>("surface_portal", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.surface_portal)),
 	SaveLoad::Variable<VarFileType::U16>("signals", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.signals)),
-	SaveLoad::Variable<VarFileType::U16>("one_way", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.one_way)),
+	SaveLoad::Variable<VarFileType::U16>("one_way", SLE_OBJECT_ADDRESS(MetroCellRecord, one_way)),
 	SaveLoad::Variable<VarFileType::U16>("green", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.green)),
+	SaveLoad::Variable<VarFileType::U32>("signal_types", SLE_OBJECT_ADDRESS(MetroCellRecord, signal_types)),
+	SaveLoad::Variable<VarFileType::U8>("semaphores", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.semaphores)),
 	SaveLoad::Variable<VarFileType::U16>("station", SLE_OBJECT_ADDRESS(MetroCellRecord, cell.station)),
 };
 
@@ -64,7 +91,7 @@ struct MTRCChunkHandler : ChunkHandler {
 
 		int index = 0;
 		for (const auto &[tile, cell] : _metro_cells) {
-			MetroCellRecord record{tile, cell};
+			MetroCellRecord record = MakeMetroCellRecord(tile, cell);
 			SlSetArrayIndex(index++);
 			SlObject(&record, _metro_cell_desc);
 		}
@@ -78,6 +105,7 @@ struct MTRCChunkHandler : ChunkHandler {
 		while (SlIterateArray() != -1) {
 			MetroCellRecord record;
 			SlObject(&record, slt);
+			ApplyMetroSignalRecord(record);
 			if (!_metro_cells.emplace(record.tile, record.cell).second) SlErrorCorrupt("Duplicate metro cell");
 		}
 	}
