@@ -9,6 +9,8 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "metro_rail_internal.h"
+#include "saveload/saveload_error.hpp"
 #include "viewport_func.h"
 #include "vehicle_func.h"
 #include "newgrf_station.h"
@@ -452,6 +454,32 @@ void ResetLayeredReservations()
 {
 	_layered_reservations.clear();
 	_layered_train_reservations.clear();
+}
+
+/** Export the layered reservation holds in their stable map order for saving. */
+std::vector<LayeredReservationRecord> GetLayeredReservationRecords()
+{
+	std::vector<LayeredReservationRecord> records;
+	records.reserve(_layered_reservations.size());
+	for (const auto &[key, reservation] : _layered_reservations) {
+		records.push_back({key.first, key.second, reservation.owner, reservation.direction});
+	}
+	return records;
+}
+
+/**
+ * Restore a saved layered reservation hold. The track reservation bits are saved with the
+ * map or metro cells themselves, so only the planner's ownership records are rebuilt here.
+ */
+void RestoreLayeredReservation(const LayeredReservationRecord &record)
+{
+	if (!IsValidTrack(record.track) || !IsValidTrackdir(record.direction) || TrackdirToTrack(record.direction) != record.track) SlErrorCorrupt("Invalid layered reservation");
+	if (record.location.layer != RailLayer::Surface && record.location.layer != RailLayer::Underground) SlErrorCorrupt("Invalid layered reservation layer");
+	if (!IsValidTile(record.location.tile)) SlErrorCorrupt("Invalid layered reservation tile");
+	if (!_layered_reservations.emplace(ReservationKey{record.location, record.track}, LayeredReservation{record.owner, record.direction}).second) {
+		SlErrorCorrupt("Duplicate layered reservation");
+	}
+	++_layered_train_reservations[record.owner];
 }
 
 

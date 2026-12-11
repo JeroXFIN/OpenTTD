@@ -8,6 +8,7 @@
 /** @file afterload.cpp Code updating data after game load. */
 
 #include "../stdafx.h"
+#include "../metro_rail_internal.h"
 #include "../void_map.h"
 #include "../signs_base.h"
 #include "../depot_base.h"
@@ -994,6 +995,9 @@ bool AfterLoadGame()
 			default: break;
 		}
 	}
+
+	/* Validate the underground layer and add metro platforms to their station spread. */
+	ValidateMetroRailAfterLoad();
 
 	/* In version 6.1 we put the town index in the map-array. To do this, we need
 	 *  to use m2 (16bit big), so we need to clean m2, and that is where this is

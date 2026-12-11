@@ -8,6 +8,7 @@
 /** @file newgrf_railtype.cpp NewGRF handling of rail types. */
 
 #include "stdafx.h"
+#include "metro_rail_internal.h"
 #include "core/container_func.hpp"
 #include "debug.h"
 #include "newgrf_railtype.h"
@@ -237,6 +238,10 @@ void ConvertRailTypes()
 			default:
 				break;
 		}
+	}
+
+	for (auto &[tile, cell] : _metro_cells) {
+		if (cell.railtype < railtype_conversion_map.size()) cell.railtype = railtype_conversion_map[cell.railtype];
 	}
 }
 

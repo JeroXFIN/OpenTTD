@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "metro_rail_internal.h"
 #include "bridge_map.h"
 #include "command_func.h"
 #include "company_base.h"
@@ -16,7 +17,6 @@
 #include "company_gui.h"
 #include "landscape.h"
 #include "metro_cmd.h"
-#include "network/network.h"
 #include "pathfinder/yapf/yapf_cache.h"
 #include "pbs.h"
 #include "rail_map.h"
@@ -27,36 +27,16 @@
 #include "tunnel_map.h"
 #include "vehicle_func.h"
 #include "viewport_func.h"
+#include "saveload/saveload_error.hpp"
 
 #include "table/strings.h"
 
 #include "safeguards.h"
 
-namespace {
-
-struct MetroCell {
-	TrackBits tracks;
-	Owner owner;
-	RailType railtype;
-	TrackBits reservation;
-	DiagDirection downhill = DiagDirection::Invalid;
-	int high_z = METRO_RAIL_Z;
-	TileIndex surface_portal = INVALID_TILE; ///< Only set on the first underground ramp cell.
-	TrackdirBits signals{};
-	TrackdirBits one_way{};
-	TrackdirBits green{};
-	StationID station = StationID::Invalid();
-};
-
-struct MetroPortal {
-	TileIndex surface;
-	TileIndex underground;
-	DiagDirection towards_metro;
-	uint8_t ramp_length;
-};
-
 std::map<TileIndex, MetroCell> _metro_cells;
 std::map<TileIndex, MetroPortal> _metro_portals;
+
+namespace {
 
 MetroCell *FindMetroCell(TileIndex tile)
 {
@@ -117,7 +97,7 @@ bool IsOccupiedOrReserved(RailLocation location)
 
 bool CanBuildMetro()
 {
-	return !_networking && Company::IsValidID(_current_company) && ValParamRailType(RAILTYPE_RAIL);
+	return Company::IsValidID(_current_company) && ValParamRailType(RAILTYPE_RAIL);
 }
 
 void RefreshRailTrackSignals(RailLocation location, Track track, Owner owner)
@@ -321,7 +301,7 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track
 
 CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track track)
 {
-	if (_networking || !Company::IsValidID(_current_company) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (!Company::IsValidID(_current_company) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	const MetroCell *cell = FindMetroCell(tile);
 	if (cell == nullptr || !cell->tracks.Test(track)) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
 	CommandCost ownership = CheckOwnership(cell->owner);
@@ -396,7 +376,7 @@ CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirect
 
 CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile)
 {
-	if (_networking || !Company::IsValidID(_current_company) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (!Company::IsValidID(_current_company) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	auto it = _metro_portals.find(tile);
 	if (it == _metro_portals.end()) return CommandCost(STR_ERROR_THERE_IS_NO_RAILROAD_TRACK);
 	const MetroPortal portal = it->second;
@@ -452,7 +432,7 @@ CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir d
 
 CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir direction)
 {
-	if (_networking || !Company::IsValidID(_current_company) || !IsValidTrackdir(direction) || !IsMetroCoordinate(tile)) return CMD_ERROR;
+	if (!Company::IsValidID(_current_company) || !IsValidTrackdir(direction) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	MetroCell *cell = FindMetroCell(tile);
 	if (cell == nullptr || !cell->signals.Test(direction)) return CMD_ERROR;
 	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
@@ -571,4 +551,76 @@ void ResetMetroRail()
 	_metro_portals.clear();
 	_metro_cells.clear();
 	YapfNotifyTrackLayoutChange(INVALID_TILE, Track::Invalid);
+}
+
+const MetroCell *GetMetroCell(TileIndex tile)
+{
+	return FindMetroCell(tile);
+}
+
+const MetroPortal *GetMetroPortalAt(TileIndex surface)
+{
+	auto it = _metro_portals.find(surface);
+	return it == _metro_portals.end() ? nullptr : &it->second;
+}
+
+/**
+ * Check loaded metro records for consistency and rebuild the derived station spread.
+ * Any inconsistency is reported as a corrupt savegame before the simulation reads the records.
+ */
+void ValidateMetroRailAfterLoad()
+{
+	for (const auto &[tile, cell] : _metro_cells) {
+		if (!IsMetroCoordinate(tile)) SlErrorCorrupt("Metro cell outside the map");
+		if (cell.tracks.None() || (cell.tracks & TRACK_BIT_ALL) != cell.tracks) SlErrorCorrupt("Metro cell without valid track");
+		if (!Company::IsValidID(cell.owner)) SlErrorCorrupt("Metro cell with invalid owner");
+		if (cell.railtype >= RAILTYPE_END) SlErrorCorrupt("Metro cell with invalid rail type");
+		if ((cell.reservation & cell.tracks) != cell.reservation || TracksOverlap(cell.reservation)) SlErrorCorrupt("Metro cell with invalid reservation");
+		TrackdirBits trackdirs = TrackBitsToTrackdirBits(cell.tracks);
+		if ((cell.signals & trackdirs) != cell.signals || (cell.one_way & cell.signals) != cell.one_way || (cell.green & cell.signals) != cell.green) {
+			SlErrorCorrupt("Metro cell with invalid signals");
+		}
+		if (cell.downhill != DiagDirection::Invalid && (!IsValidDiagDirection(cell.downhill) || cell.tracks != TrackBits{DiagDirToDiagTrack(cell.downhill)})) {
+			SlErrorCorrupt("Metro ramp cell with invalid grade");
+		}
+		if (cell.surface_portal != INVALID_TILE) {
+			const MetroPortal *portal = GetMetroPortalAt(cell.surface_portal);
+			if (portal == nullptr || portal->underground != tile) SlErrorCorrupt("Metro ramp without reciprocal portal");
+		}
+		if (cell.station != StationID::Invalid()) {
+			const Station *station = Station::GetIfValid(cell.station);
+			if (station == nullptr || station->owner != cell.owner || !station->metro_platform.Contains(tile)) SlErrorCorrupt("Metro platform with invalid station");
+		}
+	}
+
+	for (const auto &[surface, portal] : _metro_portals) {
+		if (portal.surface != surface || !IsValidDiagDirection(portal.towards_metro) || portal.ramp_length < 1 || portal.ramp_length > 2) {
+			SlErrorCorrupt("Metro portal with invalid geometry");
+		}
+		if (!IsPlainRailTile(surface) || GetTrackBits(surface) != TrackBits{DiagDirToDiagTrack(portal.towards_metro)}) SlErrorCorrupt("Metro portal without surface rail");
+		if (AddTileIndexDiffCWrap(surface, TileIndexDiffCByDiagDir(portal.towards_metro)) != portal.underground) SlErrorCorrupt("Metro portal with detached ramp");
+		TileIndex cursor = portal.underground;
+		for (uint8_t i = 0; i < portal.ramp_length; i++) {
+			const MetroCell *cell = FindMetroCell(cursor);
+			if (cell == nullptr || cell->downhill != portal.towards_metro) SlErrorCorrupt("Metro portal with missing ramp");
+			cursor = AddTileIndexDiffCWrap(cursor, TileIndexDiffCByDiagDir(portal.towards_metro));
+		}
+		if (FindMetroCell(portal.underground)->surface_portal != surface) SlErrorCorrupt("Metro portal without reciprocal ramp");
+	}
+
+	for (Station *station : Station::Iterate()) {
+		if (station->metro_platform.IsEmpty()) continue;
+		for (TileIndex tile : station->metro_platform) {
+			const MetroCell *cell = FindMetroCell(tile);
+			if (cell == nullptr || cell->station != station->index) SlErrorCorrupt("Metro station without platform cells");
+		}
+		station->spread.Add(station->metro_platform);
+	}
+
+	for (const Train *train : Train::Iterate()) {
+		if (train->rail_layer == RailLayer::Surface || train->track == Track::Depot) continue;
+		if (train->rail_layer != RailLayer::Underground) SlErrorCorrupt("Train on invalid rail layer");
+		const MetroCell *cell = FindMetroCell(train->tile);
+		if (cell == nullptr || (train->track & cell->tracks) != train->track) SlErrorCorrupt("Underground train without metro track");
+	}
 }

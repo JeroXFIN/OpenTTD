@@ -46,6 +46,10 @@
 #include "3rdparty/fmt/chrono.h"
 #include "company_cmd.h"
 #include "misc_cmd.h"
+#include "metro_cmd.h"
+#include "metro_rail_internal.h"
+#include "train.h"
+#include "tilearea_type.h"
 
 #if defined(WITH_ZLIB)
 #include "network/network_content.h"
@@ -2983,9 +2987,176 @@ static bool ConDumpInfo(std::span<std::string_view> argv)
 }
 
 /** Console command registration. */
+/** Parse a track name for the metro console command. */
+static std::optional<Track> ParseMetroTrack(std::string_view name)
+{
+	static const std::pair<std::string_view, Track> names[] = {
+		{"x", Track::X}, {"y", Track::Y}, {"upper", Track::Upper}, {"lower", Track::Lower}, {"left", Track::Left}, {"right", Track::Right},
+	};
+	for (const auto &[label, track] : names) {
+		if (StrEqualsIgnoreCase(name, label)) return track;
+	}
+	return std::nullopt;
+}
+
+/** Parse a diagonal direction name for the metro console command. */
+static std::optional<DiagDirection> ParseMetroDirection(std::string_view name)
+{
+	static const std::pair<std::string_view, DiagDirection> names[] = {
+		{"ne", DiagDirection::NE}, {"se", DiagDirection::SE}, {"sw", DiagDirection::SW}, {"nw", DiagDirection::NW},
+	};
+	for (const auto &[label, direction] : names) {
+		if (StrEqualsIgnoreCase(name, label)) return direction;
+	}
+	return std::nullopt;
+}
+
+/**
+ * Build and inspect underground metro rail from the console.
+ * Every construction subcommand posts the same network command as the metro toolbar.
+ * @copydoc IConsoleCmdProc
+ */
+static bool ConMetro(std::span<std::string_view> argv)
+{
+	if (argv.size() < 2) {
+		IConsolePrint(CC_HELP, "Build underground metro rail as the current company. Coordinates are tile x and y.");
+		IConsolePrint(CC_HELP, "  metro track <x> <y> <x|y|upper|lower|left|right>    metro untrack <x> <y> <track>");
+		IConsolePrint(CC_HELP, "  metro line <x1> <y1> <x2> <y2>  (straight X or Y axis run of track)");
+		IConsolePrint(CC_HELP, "  metro portal <x> <y> <ne|se|sw|nw>  (on flat surface rail, ramp descends that way)    metro unportal <x> <y>");
+		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway]    metro unsignal <x> <y> <trackdir>");
+		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
+		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
+		IConsolePrint(CC_HELP, "  metro info  (counts and a state hash for comparing clients)");
+		return true;
+	}
+
+	auto number = [&](size_t index) -> std::optional<uint32_t> {
+		if (index >= argv.size()) return std::nullopt;
+		return ParseInteger<uint32_t>(argv[index], 0);
+	};
+	auto tile_at = [&](size_t index) -> std::optional<TileIndex> {
+		auto x = number(index);
+		auto y = number(index + 1);
+		if (!x.has_value() || !y.has_value() || *x >= Map::SizeX() || *y >= Map::SizeY()) return std::nullopt;
+		return TileXY(*x, *y);
+	};
+
+	std::string_view action = argv[1];
+	if (StrEqualsIgnoreCase(action, "demo")) {
+		if (argv.size() == 2) {
+			BuildMetroDemoLine(std::nullopt);
+			return true;
+		}
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		BuildMetroDemoLine(*tile);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "info")) {
+		uint64_t hash = 0xcbf29ce484222325ULL;
+		auto mix = [&hash](uint64_t value) { hash = (hash ^ value) * 0x100000001b3ULL; };
+		for (const auto &[tile, cell] : _metro_cells) {
+			mix(tile.base()); mix(cell.tracks.base()); mix(cell.owner.base()); mix(cell.reservation.base());
+			mix(cell.signals.base()); mix(cell.green.base()); mix(cell.station.base());
+		}
+		for (const auto &[surface, portal] : _metro_portals) { mix(surface.base()); mix(portal.underground.base()); mix(to_underlying(portal.towards_metro)); }
+		for (const auto &record : GetLayeredReservationRecords()) { mix(record.location.tile.base()); mix(to_underlying(record.location.layer)); mix(record.owner.base()); }
+		size_t underground_parts = 0;
+		for (const Train *train : Train::Iterate()) {
+			mix(train->index.base()); mix(train->tile.base()); mix(to_underlying(train->rail_layer)); mix(train->x_pos); mix(train->y_pos); mix(train->z_pos);
+			underground_parts += train->rail_layer == RailLayer::Underground;
+		}
+		IConsolePrint(CC_INFO, "Metro: {} cells, {} portals, {} layered holds, {} train parts underground, state hash {:016x}.",
+			_metro_cells.size(), _metro_portals.size(), GetLayeredReservationRecords().size(), underground_parts, hash);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "track") || StrEqualsIgnoreCase(action, "untrack")) {
+		auto tile = tile_at(2);
+		auto track = argv.size() > 4 ? ParseMetroTrack(argv[4]) : std::nullopt;
+		if (!tile.has_value() || !track.has_value()) return false;
+		if (StrEqualsIgnoreCase(action, "track")) {
+			Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, *tile, *track);
+		} else {
+			Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, *tile, *track);
+		}
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "line")) {
+		auto start = tile_at(2);
+		auto end = tile_at(4);
+		if (!start.has_value() || !end.has_value()) return false;
+		if (TileX(*start) != TileX(*end) && TileY(*start) != TileY(*end)) {
+			IConsolePrint(CC_ERROR, "A metro line must be straight along the X or Y axis.");
+			return true;
+		}
+		Track track = TileY(*start) == TileY(*end) ? Track::X : Track::Y;
+		for (TileIndex tile : TileArea(*start, *end)) Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, tile, track);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "portal")) {
+		auto tile = tile_at(2);
+		auto direction = argv.size() > 4 ? ParseMetroDirection(argv[4]) : std::nullopt;
+		if (!tile.has_value() || !direction.has_value()) return false;
+		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, *tile, *direction);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "unportal")) {
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, *tile);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "signal") || StrEqualsIgnoreCase(action, "unsignal")) {
+		auto tile = tile_at(2);
+		auto direction = number(4);
+		if (!tile.has_value() || !direction.has_value() || !IsValidTrackdir(static_cast<Trackdir>(*direction))) return false;
+		Trackdir trackdir = static_cast<Trackdir>(*direction);
+		if (StrEqualsIgnoreCase(action, "signal")) {
+			bool one_way = argv.size() > 5 && StrEqualsIgnoreCase(argv[5], "oneway");
+			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, *tile, trackdir, one_way);
+		} else {
+			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, *tile, trackdir);
+		}
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "station")) {
+		auto tile = tile_at(2);
+		auto length = number(5);
+		if (!tile.has_value() || argv.size() < 6 || !length.has_value() || *length == 0 || *length > UINT8_MAX) return false;
+		Axis axis;
+		if (StrEqualsIgnoreCase(argv[4], "x")) {
+			axis = Axis::X;
+		} else if (StrEqualsIgnoreCase(argv[4], "y")) {
+			axis = Axis::Y;
+		} else {
+			return false;
+		}
+		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, *tile, axis, static_cast<uint8_t>(*length));
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "unstation")) {
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		bool keep_rail = argv.size() > 4 && StrEqualsIgnoreCase(argv[4], "keeprail");
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, *tile, keep_rail);
+		return true;
+	}
+
+	return false;
+}
+
 void IConsoleStdLibRegister()
 {
 	IConsole::CmdRegister("debug_level",             ConDebugLevel);
+	IConsole::CmdRegister("metro",                   ConMetro);
 	IConsole::CmdRegister("echo",                    ConEcho);
 	IConsole::CmdRegister("echoc",                   ConEchoC);
 	IConsole::CmdRegister("exec",                    ConExec);

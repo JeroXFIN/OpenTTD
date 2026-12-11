@@ -812,6 +812,7 @@ public:
 		SaveLoad::Variable<VarFileType::U16>("flags", SLE_OBJECT_ADDRESS(Train, flags), SaveLoadVersion::Yapp),
 		SaveLoad::Variable<VarFileType::U16>("wait_counter", SLE_OBJECT_ADDRESS(Train, wait_counter), SaveLoadVersion::SplitLoadWaitCounters),
 		SaveLoad::Variable<VarFileType::U16>("gv_flags", SLE_OBJECT_ADDRESS(Train, gv_flags), SaveLoadVersion::RvRealisticAcceleration),
+		SaveLoad::Variable<VarFileType::U8>("rail_layer", SLE_OBJECT_ADDRESS(Train, rail_layer), SaveLoadVersion::Metro),
 	};
 	static inline const SaveLoadCompatTable compat_description = _vehicle_train_sl_compat;
 

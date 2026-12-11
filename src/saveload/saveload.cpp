@@ -21,7 +21,6 @@
  */
 
 #include "../stdafx.h"
-#include "../metro_rail.h"
 #include "../debug.h"
 #include "../station_base.h"
 #include "../thread.h"
@@ -259,6 +258,7 @@ static const std::vector<ChunkHandlerRef> &ChunkHandlers()
 	extern const ChunkHandlerTable _persistent_storage_chunk_handlers;
 	extern const ChunkHandlerTable _water_region_chunk_handlers;
 	extern const ChunkHandlerTable _randomizer_chunk_handlers;
+	extern const ChunkHandlerTable _metro_chunk_handlers;
 
 	/** List of all chunks in a savegame. */
 	static const ChunkHandlerTable _chunk_handler_tables[] = {
@@ -298,6 +298,7 @@ static const std::vector<ChunkHandlerRef> &ChunkHandlers()
 		_persistent_storage_chunk_handlers,
 		_water_region_chunk_handlers,
 		_randomizer_chunk_handlers,
+		_metro_chunk_handlers,
 	};
 
 	static std::vector<ChunkHandlerRef> _chunk_handlers;
@@ -3104,7 +3105,6 @@ void WaitTillSaved()
 static SaveLoadResult DoSave(std::shared_ptr<SaveFilter> writer, bool threaded)
 {
 	assert(!_sl.saveinprogress);
-	if (HasMetroRail()) SlError(STR_GAME_SAVELOAD_ERROR_BROKEN_INTERNAL_ERROR, "Metro infrastructure cannot be saved yet");
 
 	_sl.dumper = std::make_unique<MemoryDumper>();
 	_sl.sf = std::move(writer);
@@ -3370,7 +3370,6 @@ SaveLoadResult SaveOrLoad(std::string_view filename, SaveLoadOperation fop, Deta
 			default: NOT_REACHED();
 		}
 
-		if (fop == SaveLoadOperation::Save && HasMetroRail()) SlError(STR_GAME_SAVELOAD_ERROR_BROKEN_INTERNAL_ERROR, "Metro infrastructure cannot be saved yet");
 		auto fh = (fop == SaveLoadOperation::Save) ? FioFOpenFile(filename, "wb", sb) : FioFOpenFile(filename, "rb", sb);
 
 		/* Make it a little easier to load savegames from the console */

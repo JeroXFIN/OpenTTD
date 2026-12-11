@@ -805,7 +805,7 @@ void Station::AfterStationTileSetChange(bool adding, StationType type)
 
 CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length)
 {
-	if (_networking || !Company::IsValidID(_current_company) || !IsValidTile(tile) ||
+	if (!Company::IsValidID(_current_company) || !IsValidTile(tile) ||
 			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
 	const uint width = axis == Axis::X ? length : 1;
 	const uint height = axis == Axis::Y ? length : 1;
@@ -848,7 +848,7 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis
 
 CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail)
 {
-	if (_networking || !Company::IsValidID(_current_company)) return CMD_ERROR;
+	if (!Company::IsValidID(_current_company)) return CMD_ERROR;
 	Station *station = Station::GetIfValid(GetRailStationAt({tile, RailLayer::Underground}));
 	if (station == nullptr || station->metro_platform.IsEmpty()) return CMD_ERROR;
 	if (station->owner != _current_company) return CheckOwnership(station->owner);

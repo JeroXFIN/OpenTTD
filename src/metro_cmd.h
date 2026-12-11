@@ -14,6 +14,10 @@
 #include "command_type.h"
 #include "direction_type.h"
 #include "track_type.h"
+#include "cargo_type.h"
+#include "engine_type.h"
+#include "network/network_type.h"
+#include "vehicle_type.h"
 
 CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track);
 CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track track);
@@ -25,14 +29,18 @@ CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir 
 CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, Axis axis, uint8_t length);
 CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail);
 
-DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::RemoveMetroTrack, CmdRemoveMetroTrack, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::BuildMetroPortal, CmdBuildMetroPortal, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::RemoveMetroPortal, CmdRemoveMetroPortal, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::BuildMetroSignal, CmdBuildMetroSignal, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::RemoveMetroSignal, CmdRemoveMetroSignal, CommandFlag::Offline, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroTrack, CmdRemoveMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroPortal, CmdBuildMetroPortal, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroPortal, CmdRemoveMetroPortal, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroSignal, CmdBuildMetroSignal, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroSignal, CmdRemoveMetroSignal, CommandFlags{}, CommandType::LandscapeConstruction)
 
-DEF_CMD_TRAIT(Commands::BuildMetroStation, CmdBuildMetroStation, CommandFlag::Offline, CommandType::LandscapeConstruction)
-DEF_CMD_TRAIT(Commands::RemoveMetroStation, CmdRemoveMetroStation, CommandFlag::Offline, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroStation, CmdBuildMetroStation, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroStation, CmdRemoveMetroStation, CommandFlags{}, CommandType::LandscapeConstruction)
+
+void CcMetroDemoTrain(Commands, const CommandCost &result, VehicleID, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID);
+void CcMetroDemoWagon(Commands, const CommandCost &result, VehicleID new_veh_id, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID);
+bool BuildMetroDemoLine(std::optional<TileIndex> origin);
 
 #endif /* METRO_CMD_H */
