@@ -702,6 +702,10 @@ public:
 		SaveLoad::Variable<VarFileType::U32>("metro_platform.tile", SLE_OBJECT_ADDRESS(Station, metro_platform.tile), SaveLoadVersion::Metro),
 		SaveLoad::Variable<VarFileType::U8>("metro_platform.w", SLE_OBJECT_ADDRESS(Station, metro_platform.w), SaveLoadVersion::Metro),
 		SaveLoad::Variable<VarFileType::U8>("metro_platform.h", SLE_OBJECT_ADDRESS(Station, metro_platform.h), SaveLoadVersion::Metro),
+		SaveLoad::Variable<VarFileType::U32>("metro_road_stop.tile", SLE_OBJECT_ADDRESS(Station, metro_road_stop.tile), SaveLoadVersion::MetroRoad),
+		SaveLoad::Variable<VarFileType::U8>("metro_road_stop.w", SLE_OBJECT_ADDRESS(Station, metro_road_stop.w), SaveLoadVersion::MetroRoad),
+		SaveLoad::Variable<VarFileType::U8>("metro_road_stop.h", SLE_OBJECT_ADDRESS(Station, metro_road_stop.h), SaveLoadVersion::MetroRoad),
+		SaveLoad::Variable<VarFileType::U8>("metro_road_stop_type", SLE_OBJECT_ADDRESS(Station, metro_road_stop_type), SaveLoadVersion::MetroRoad),
 
 		SaveLoad::Reference<SLRefType::RoadStop>("bus_stops", SLE_OBJECT_ADDRESS(Station, bus_stops)),
 		SaveLoad::Reference<SLRefType::RoadStop>("truck_stops", SLE_OBJECT_ADDRESS(Station, truck_stops)),

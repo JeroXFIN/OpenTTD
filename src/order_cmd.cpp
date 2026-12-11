@@ -27,6 +27,7 @@
 #include "order_cmd.h"
 #include "train_cmd.h"
 #include "train.h"
+#include "metro_road.h"
 
 #include "table/strings.h"
 
@@ -2122,7 +2123,7 @@ bool ProcessOrders(Vehicle *v)
 
 	/* Check if we've reached a 'via' destination. */
 	if (((v->current_order.IsType(OT_GOTO_STATION) && v->current_order.GetNonStopType().Test(OrderNonStopFlag::GoVia)) || v->current_order.IsType(OT_GOTO_WAYPOINT)) &&
-			(v->type != VehicleType::Train || Train::From(moving_front)->rail_layer == RailLayer::Surface) &&
+			!IsVehicleUnderground(moving_front) &&
 			IsTileType(moving_front->tile, TileType::Station) &&
 			v->current_order.GetDestination() == GetStationIndex(moving_front->tile)) {
 		v->DeleteUnreachedImplicitOrders();

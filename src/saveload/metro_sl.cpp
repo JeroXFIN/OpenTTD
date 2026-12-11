@@ -13,6 +13,7 @@
 #include "saveload_error.hpp"
 
 #include "../metro_rail_internal.h"
+#include "../metro_road_internal.h"
 
 #include "../safeguards.h"
 
@@ -167,13 +168,95 @@ struct MTRRChunkHandler : ChunkHandler {
 	}
 };
 
+/** An underground road cell together with its sparse key. */
+struct MetroRoadCellRecord {
+	TileIndex tile = INVALID_TILE;
+	MetroRoadCell cell{};
+};
+
+const SaveLoad _metro_road_cell_desc[] = {
+	SaveLoad::Variable<VarFileType::U32>("tile", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, tile)),
+	SaveLoad::Variable<VarFileType::U8>("road_bits", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.bits[0])),
+	SaveLoad::Variable<VarFileType::U8>("tram_bits", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.bits[1])),
+	SaveLoad::Variable<VarFileType::U8>("road_type", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.types[0])),
+	SaveLoad::Variable<VarFileType::U8>("tram_type", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.types[1])),
+	SaveLoad::Variable<VarFileType::U8>("owner", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.owner)),
+	SaveLoad::Variable<VarFileType::U8>("downhill", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.downhill)),
+	SaveLoad::Variable<VarFileType::I32>("high_z", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.high_z)),
+	SaveLoad::Variable<VarFileType::U32>("surface_portal", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.surface_portal)),
+	SaveLoad::Variable<VarFileType::U16>("station", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.station)),
+	SaveLoad::Variable<VarFileType::U8>("stop_type", SLE_OBJECT_ADDRESS(MetroRoadCellRecord, cell.stop_type)),
+};
+
+/** Sparse underground road and tram cells, in tile order. */
+struct MTDCChunkHandler : ChunkHandler {
+	MTDCChunkHandler() : ChunkHandler("MTDC", ChunkType::Table) {}
+
+	void Save() const override
+	{
+		SlTableHeader(_metro_road_cell_desc);
+
+		int index = 0;
+		for (const auto &[tile, cell] : _metro_road_cells) {
+			MetroRoadCellRecord record{tile, cell};
+			SlSetArrayIndex(index++);
+			SlObject(&record, _metro_road_cell_desc);
+		}
+	}
+
+	void Load() const override
+	{
+		const std::vector<SaveLoad> slt = SlTableHeader(_metro_road_cell_desc);
+
+		_metro_road_cells.clear();
+		while (SlIterateArray() != -1) {
+			MetroRoadCellRecord record;
+			SlObject(&record, slt);
+			if (!_metro_road_cells.emplace(record.tile, record.cell).second) SlErrorCorrupt("Duplicate underground road cell");
+		}
+	}
+};
+
+/** Portals between surface roads and the underground road layer. */
+struct MTDPChunkHandler : ChunkHandler {
+	MTDPChunkHandler() : ChunkHandler("MTDP", ChunkType::Table) {}
+
+	void Save() const override
+	{
+		SlTableHeader(_metro_portal_desc);
+
+		int index = 0;
+		for (const auto &[surface, portal] : _metro_road_portals) {
+			MetroPortal record = portal;
+			SlSetArrayIndex(index++);
+			SlObject(&record, _metro_portal_desc);
+		}
+	}
+
+	void Load() const override
+	{
+		const std::vector<SaveLoad> slt = SlTableHeader(_metro_portal_desc);
+
+		_metro_road_portals.clear();
+		while (SlIterateArray() != -1) {
+			MetroPortal record{};
+			SlObject(&record, slt);
+			if (!_metro_road_portals.emplace(record.surface, record).second) SlErrorCorrupt("Duplicate underground road portal");
+		}
+	}
+};
+
 const MTRCChunkHandler MTRC;
 const MTRPChunkHandler MTRP;
 const MTRRChunkHandler MTRR;
+const MTDCChunkHandler MTDC;
+const MTDPChunkHandler MTDP;
 const ChunkHandlerRef metro_chunk_handlers[] = {
 	MTRC,
 	MTRP,
 	MTRR,
+	MTDC,
+	MTDP,
 };
 
 } // namespace

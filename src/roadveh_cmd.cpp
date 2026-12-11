@@ -41,6 +41,7 @@
 #include "train.h"
 #include "road_cmd.h"
 #include "newgrf_roadstop.h"
+#include "metro_road_internal.h"
 
 #include "table/strings.h"
 
@@ -347,7 +348,7 @@ CommandCost CmdBuildRoadVehicle(DoCommandFlags flags, TileIndex tile, const Engi
 
 static FindDepotData FindClosestRoadDepot(const RoadVehicle *v, int max_distance)
 {
-	if (IsRoadDepotTile(v->tile)) return FindDepotData(v->tile, 0);
+	if (v->road_layer == RailLayer::Surface && IsRoadDepotTile(v->tile)) return FindDepotData(v->tile, 0);
 
 	return YapfRoadVehicleFindNearestDepot(v, max_distance);
 }
@@ -385,9 +386,10 @@ CommandCost CmdTurnRoadVeh(DoCommandFlags flags, VehicleID veh_id)
 		return CMD_ERROR;
 	}
 
-	if (IsNormalRoadTile(v->tile) && GetDisallowedRoadDirections(v->tile).Any()) return CMD_ERROR;
-
-	if (IsTileType(v->tile, TileType::TunnelBridge) && DirToDiagDir(v->direction) == GetTunnelBridgeDirection(v->tile)) return CMD_ERROR;
+	if (v->road_layer == RailLayer::Surface) {
+		if (IsNormalRoadTile(v->tile) && GetDisallowedRoadDirections(v->tile).Any()) return CMD_ERROR;
+		if (IsTileType(v->tile, TileType::TunnelBridge) && DirToDiagDir(v->direction) == GetTunnelBridgeDirection(v->tile)) return CMD_ERROR;
+	}
 
 	if (flags.Test(DoCommandFlag::Execute)) {
 		v->reverse_ctr = 180;
@@ -578,10 +580,34 @@ static void RoadVehCrash(RoadVehicle *v)
 	if (_settings_client.sound.disaster) SndPlayVehicleFx(SND_12_EXPLOSION, v);
 }
 
+int RoadVehicle::UpdateInclination(bool new_tile, bool update_delta)
+{
+	if (this->road_layer == RailLayer::Surface) return GroundVehicleBase::UpdateInclination(new_tile, update_delta);
+
+	int old_z = this->z_pos;
+	RailLocation location = this->GetRoadLocation();
+	this->z_pos = GetMetroRoadZ(location, this->x_pos, this->y_pos);
+	if (new_tile) {
+		this->gv_flags.Reset({GroundVehicleFlag::GoingUp, GroundVehicleFlag::GoingDown});
+		if (MetroRoadMaySlope(location)) {
+			DiagDirection dir = DirToDiagDir(this->direction);
+			auto [dx, dy] = TileIndexDiffCByDiagDir(dir);
+			int edge = TILE_SIZE - 1;
+			int x = (this->x_pos & ~TILE_UNIT_MASK) + (dx < 0 ? edge : 0);
+			int y = (this->y_pos & ~TILE_UNIT_MASK) + (dy < 0 ? edge : 0);
+			int start_z = GetMetroRoadZ(location, x, y);
+			int end_z = GetMetroRoadZ(location, x + dx * edge, y + dy * edge);
+			if (end_z != start_z) this->gv_flags.Set(end_z > start_z ? GroundVehicleFlag::GoingUp : GroundVehicleFlag::GoingDown);
+		}
+	}
+	this->UpdateViewport(true, update_delta);
+	return old_z;
+}
+
 static bool RoadVehCheckTrainCrash(RoadVehicle *v)
 {
 	for (RoadVehicle *u = v; u != nullptr; u = u->Next()) {
-		if (u->state == RVSB_WORMHOLE) continue;
+		if (u->state == RVSB_WORMHOLE || u->road_layer == RailLayer::Underground) continue;
 
 		TileIndex tile = u->tile;
 
@@ -645,6 +671,7 @@ static void FindClosestBlockingRoadVeh(Vehicle *v, RoadVehFindData *rvf)
 
 	/* Not close when at a different height or when going in a different direction. */
 	if (abs(v->z_pos - rvf->veh->z_pos) >= 6 || v->direction != rvf->dir) return;
+	if (v->tile == rvf->veh->tile && RoadVehicle::From(v)->road_layer != RoadVehicle::From(rvf->veh)->road_layer) return;
 
 	/* We 'return' the closest vehicle, in distance and then VehicleID as tie-breaker. */
 	uint diff = abs(x_diff) + abs(y_diff);
@@ -823,6 +850,9 @@ static void RoadVehCheckOvertake(RoadVehicle *v, RoadVehicle *u)
 	/* Trams can't overtake other trams */
 	if (RoadTypeIsTram(v->roadtype)) return;
 
+	/* Nor does anything overtake underground. */
+	if (v->road_layer == RailLayer::Underground || u->road_layer == RailLayer::Underground) return;
+
 	/* Don't overtake in stations */
 	if (IsTileType(v->tile, TileType::Station) || IsTileType(u->tile, TileType::Station)) return;
 
@@ -989,6 +1019,17 @@ static Trackdir RoadFindPathToDest(RoadVehicle *v, TileIndex tile, DiagDirection
 		}
 	}
 
+	if (HasMetroRoad()) {
+		/* Take a route through the underground road layer when it is the way to go. */
+		Trackdir choice;
+		if (YapfRoadVehicleChooseLayeredTrack(v, {tile, RailLayer::Surface}, ts.trackdirs, choice, path_found)) {
+			v->path.clear();
+			v->HandlePathfindingResult(path_found);
+			return FilterRedSignal(choice);
+		}
+		path_found = true;
+	}
+
 	Trackdir best_track = YapfRoadVehicleChooseTrack(v, tile, enterdir, ts.trackdirs, path_found, v->path);
 
 	v->HandlePathfindingResult(path_found);
@@ -1050,9 +1091,9 @@ bool RoadVehLeaveDepot(RoadVehicle *v, bool first)
 	return true;
 }
 
-static Trackdir FollowPreviousRoadVehicle(const RoadVehicle *v, const RoadVehicle *prev, TileIndex tile, DiagDirection entry_dir, bool already_reversed)
+static Trackdir FollowPreviousRoadVehicle(const RoadVehicle *v, const RoadVehicle *prev, TileIndex tile, DiagDirection entry_dir, bool already_reversed, RailLayer layer = RailLayer::Surface)
 {
-	if (prev->tile == v->tile && !already_reversed) {
+	if (prev->tile == v->tile && prev->road_layer == v->road_layer && !already_reversed) {
 		/* If the previous vehicle is on the same tile as this vehicle is
 		 * then it must have reversed. */
 		return _road_reverse_table[entry_dir];
@@ -1121,7 +1162,7 @@ static Trackdir FollowPreviousRoadVehicle(const RoadVehicle *v, const RoadVehicl
 	};
 	RoadBits required = required_roadbits[to_underlying(dir) & 0x07];
 
-	if (!required.Any(GetAnyRoadBits(tile, GetRoadTramType(v->roadtype), true))) {
+	if (!required.Any(GetMetroRoadBits({tile, layer}, GetRoadTramType(v->roadtype)))) {
 		dir = Trackdir::Invalid;
 	}
 
@@ -1143,10 +1184,279 @@ static bool CanBuildTramTrackOnTile(CompanyID c, TileIndex t, RoadType rt, RoadB
 	return Command<Commands::BuildRoad>::Do(DoCommandFlag::NoWater, t, r, rt, {}, TownID::Invalid()).Succeeded();
 }
 
+/**
+ * Choose the trackdir to take on an underground cell, or on the surface tile at the top of a portal.
+ * @param v The front of the road vehicle.
+ * @param location The tile and layer about to be entered, or an invalid location at a dead end.
+ * @param enterdir The direction the vehicle moves in.
+ * @return The trackdir to take.
+ */
+static Trackdir RoadFindPathToDestLayered(RoadVehicle *v, RailLocation location, DiagDirection enterdir)
+{
+	if (location.tile == INVALID_TILE) return _road_reverse_table[enterdir];
+	if (location.layer == RailLayer::Surface) {
+		if (!HasTileAnyRoadType(location.tile, v->compatible_roadtypes)) return _road_reverse_table[enterdir];
+		return RoadFindPathToDest(v, location.tile, enterdir);
+	}
+
+	const RoadTramType rtt = GetRoadTramType(v->roadtype);
+	const RoadType type = GetMetroRoadType(location, rtt);
+	TrackdirBits trackdirs{};
+	if (type != INVALID_ROADTYPE && v->compatible_roadtypes.Test(type)) {
+		trackdirs = GetMetroRoadTrackdirs(location.tile, rtt, ReverseDiagDir(enterdir)) & DiagdirReachesTrackdirs(enterdir);
+	}
+	/* Cached surface paths do not know about layers. */
+	v->path.clear();
+	if (trackdirs.None()) return _road_reverse_table[enterdir];
+
+	if (v->reverse_ctr != 0) {
+		bool reverse = true;
+		if (RoadTypeIsTram(v->roadtype)) {
+			RoadBits bits = GetMetroRoadBits(location, rtt);
+			reverse = bits.All(AxisToRoadBits(DiagDirToAxis(enterdir))) || bits == DiagDirToRoadBits(enterdir);
+		}
+		if (reverse) {
+			v->reverse_ctr = 0;
+			if (v->GetRoadLocation() != location) return _road_reverse_table[enterdir];
+		}
+	}
+
+	if (v->dest_tile == INVALID_TILE) return trackdirs.GetNthSetBit(RandomRange(trackdirs.Count())).value();
+	if (trackdirs.Count() == 1) return trackdirs.GetNthSetBit(0).value();
+
+	Trackdir choice = trackdirs.GetNthSetBit(0).value();
+	bool path_found = false;
+	YapfRoadVehicleChooseLayeredTrack(v, location, trackdirs, choice, path_found);
+	v->HandlePathfindingResult(path_found);
+	return choice;
+}
+
+/**
+ * Move a road vehicle part over a tile edge on or into the underground road layer, through a portal when there is one.
+ * @param v The vehicle part.
+ * @param prev The part in front of it, if any.
+ * @param diagdir The direction of movement.
+ * @return False when the vehicle is blocked.
+ */
+static bool MetroRoadVehicleEnterNextTile(RoadVehicle *v, const RoadVehicle *prev, DiagDirection diagdir)
+{
+	const RailLocation here = v->GetRoadLocation();
+	RailLocation next = MetroRoadStep(here, diagdir);
+	const RoadTramType rtt = GetRoadTramType(v->roadtype);
+
+	Trackdir dir;
+	if (v->IsFrontEngine()) {
+		dir = RoadFindPathToDestLayered(v, next, diagdir);
+	} else if (next.tile == INVALID_TILE) {
+		dir = prev->GetRoadLocation() == here ? _road_reverse_table[diagdir] : Trackdir::Invalid;
+	} else {
+		dir = FollowPreviousRoadVehicle(v, prev, next.tile, diagdir, false, next.layer);
+	}
+	if (dir == Trackdir::Invalid) {
+		v->cur_speed = 0;
+		return false;
+	}
+
+	uint start_frame = RVC_DEFAULT_START_FRAME;
+	if (IsReversingRoadTrackdir(dir)) {
+		v->overtaking = 0;
+		if (RoadTypeIsTram(v->roadtype)) {
+			/* The big loop needs tram track on the next tile; otherwise turn on the spot like at the end of a track. */
+			RoadBit needed;
+			switch (dir) {
+				default: NOT_REACHED();
+				case Trackdir::RvRev_NE: needed = RoadBit::SW; break;
+				case Trackdir::RvRev_SE: needed = RoadBit::NW; break;
+				case Trackdir::RvRev_SW: needed = RoadBit::NE; break;
+				case Trackdir::RvRev_NW: needed = RoadBit::SE; break;
+			}
+			bool big_loop = next.tile != INVALID_TILE && ((v->Previous() != nullptr && v->Previous()->GetRoadLocation() == next) ||
+					(v->IsFrontEngine() && GetMetroRoadType(next, rtt) != INVALID_ROADTYPE && v->compatible_roadtypes.Test(GetMetroRoadType(next, rtt)) &&
+					GetMetroRoadBits(next, rtt).Test(needed)));
+			if (!big_loop) {
+				next = here;
+				start_frame = RVC_TURN_AROUND_START_FRAME_SHORT_TRAM;
+			}
+		} else {
+			next = here;
+		}
+	}
+
+	const RoadDriveEntry *rdp = _road_drive_data[rtt][(to_underlying(dir) + (to_underlying(_settings_game.vehicle.road_side) << RVS_DRIVE_SIDE)) ^ v->overtaking];
+	int x = TileX(next.tile) * TILE_SIZE + rdp[start_frame].x;
+	int y = TileY(next.tile) * TILE_SIZE + rdp[start_frame].y;
+
+	Direction new_dir = RoadVehGetSlidingDirection(v, x, y);
+	if (v->IsFrontEngine()) {
+		const Vehicle *u = RoadVehFindCloseTo(v, x, y, new_dir);
+		if (u != nullptr) {
+			v->cur_speed = u->First()->cur_speed;
+			return false;
+		}
+	}
+
+	if (next.layer == RailLayer::Surface && VehicleEnterTile(v, next.tile, x, y).Test(VehicleEnterTileState::CannotEnter)) {
+		v->cur_speed = 0;
+		return false;
+	}
+
+	const RoadType old_type = GetMetroRoadType(here, rtt);
+	v->tile = next.tile;
+	v->road_layer = next.layer;
+	v->state = to_underlying(dir);
+	v->frame = start_frame;
+	if (old_type != GetMetroRoadType(next, rtt)) {
+		if (v->IsFrontEngine()) RoadVehUpdateCache(v);
+		v->First()->CargoChanged();
+	}
+	if (new_dir != v->direction) {
+		v->direction = new_dir;
+		if (_settings_game.vehicle.roadveh_acceleration_model == AccelerationModel::Original) v->cur_speed -= v->cur_speed >> 2;
+	}
+	v->x_pos = x;
+	v->y_pos = y;
+	v->UpdatePosition();
+	RoadZPosAffectSpeed(v, v->UpdateInclination(true, true));
+	return true;
+}
+
+/**
+ * Finish turning around on an underground cell.
+ * @param v The vehicle part.
+ * @param prev The part in front of it, if any.
+ * @param diagdir The direction the vehicle faced when it began to turn.
+ * @return False when the vehicle is blocked.
+ */
+static bool MetroRoadVehicleTurned(RoadVehicle *v, const RoadVehicle *prev, DiagDirection diagdir)
+{
+	const RailLocation here = v->GetRoadLocation();
+	Trackdir dir;
+	uint turn_around_start_frame = RVC_TURN_AROUND_START_FRAME;
+	if (RoadTypeIsTram(v->roadtype) && GetMetroRoadBits(here, RoadTramType::Tram).Count() == 1) {
+		/* As on the surface: a tram at the end of its track continues on the big loop's drive data. */
+		turn_around_start_frame = RVC_START_FRAME_AFTER_LONG_TRAM;
+		switch (diagdir) {
+			default: NOT_REACHED();
+			case DiagDirection::NW: dir = Trackdir::RvRev_SE; break;
+			case DiagDirection::NE: dir = Trackdir::RvRev_SW; break;
+			case DiagDirection::SE: dir = Trackdir::RvRev_NW; break;
+			case DiagDirection::SW: dir = Trackdir::RvRev_NE; break;
+		}
+	} else if (v->IsFrontEngine()) {
+		dir = RoadFindPathToDestLayered(v, here, diagdir);
+	} else {
+		dir = FollowPreviousRoadVehicle(v, prev, v->tile, diagdir, true, here.layer);
+	}
+	if (dir == Trackdir::Invalid) {
+		v->cur_speed = 0;
+		return false;
+	}
+
+	const RoadDriveEntry *rdp = _road_drive_data[GetRoadTramType(v->roadtype)][(to_underlying(_settings_game.vehicle.road_side) << RVS_DRIVE_SIDE) + to_underlying(dir)];
+	int x = TileX(v->tile) * TILE_SIZE + rdp[turn_around_start_frame].x;
+	int y = TileY(v->tile) * TILE_SIZE + rdp[turn_around_start_frame].y;
+
+	Direction new_dir = RoadVehGetSlidingDirection(v, x, y);
+	if (v->IsFrontEngine()) {
+		const Vehicle *u = RoadVehFindCloseTo(v, x, y, new_dir);
+		if (u != nullptr) {
+			v->cur_speed = u->First()->cur_speed;
+			return false;
+		}
+	}
+
+	v->state = to_underlying(dir);
+	v->frame = turn_around_start_frame;
+	if (new_dir != v->direction) {
+		v->direction = new_dir;
+		if (_settings_game.vehicle.roadveh_acceleration_model == AccelerationModel::Original) v->cur_speed -= v->cur_speed >> 2;
+	}
+	v->x_pos = x;
+	v->y_pos = y;
+	v->UpdatePosition();
+	RoadZPosAffectSpeed(v, v->UpdateInclination(true, true));
+	return true;
+}
+
+/**
+ * Whether a road vehicle should stop at the underground road stop it is on.
+ * @param v The front of the road vehicle.
+ * @return The station to stop at, or an invalid station.
+ */
+static StationID GetMetroRoadStopToServe(const RoadVehicle *v)
+{
+	if (!v->IsFrontEngine() || v->current_order.IsType(OT_LEAVESTATION)) return StationID::Invalid();
+	if (static_cast<Trackdir>(v->state) >= Trackdir::End || IsReversingRoadTrackdir(static_cast<Trackdir>(v->state))) return StationID::Invalid();
+	const StationID stop = GetMetroRoadStopAt(v->tile);
+	if (stop == StationID::Invalid() || GetMetroRoadStopType(v->tile) != (v->IsBus() ? RoadStopType::Bus : RoadStopType::Truck)) return StationID::Invalid();
+	if (Station::Get(stop)->owner != v->owner || !v->current_order.ShouldStopAtStation(v, stop)) return StationID::Invalid();
+	return stop;
+}
+
+/** Start loading at an underground road stop. */
+static void MetroRoadVehicleArrives(RoadVehicle *v, StationID stop)
+{
+	Station *st = Station::Get(stop);
+	v->last_station_visited = stop;
+	RoadVehArrivesAt(v, st);
+	v->BeginLoading();
+}
+
+/**
+ * Move a road vehicle part within an underground cell.
+ * @param v The vehicle part.
+ * @param rd The drive data for its next frame.
+ * @return False when the vehicle is blocked or stops.
+ */
+static bool MetroRoadVehicleMoveInTile(RoadVehicle *v, const RoadDriveEntry &rd)
+{
+	int x = (v->x_pos & ~15) + (rd.x & 15);
+	int y = (v->y_pos & ~15) + (rd.y & 15);
+	Direction new_dir = RoadVehGetSlidingDirection(v, x, y);
+	const StationID stop = GetMetroRoadStopToServe(v);
+
+	if (v->IsFrontEngine()) {
+		RoadVehicle *u = RoadVehFindCloseTo(v, x, y, new_dir);
+		if (u != nullptr) {
+			v->cur_speed = u->First()->cur_speed;
+			/* Queued up in the stop behind another vehicle: load here. */
+			if (v->cur_speed == 0 && stop != StationID::Invalid()) MetroRoadVehicleArrives(v, stop);
+			return false;
+		}
+	}
+
+	if (new_dir != v->direction) {
+		v->direction = new_dir;
+		if (_settings_game.vehicle.roadveh_acceleration_model == AccelerationModel::Original) v->cur_speed -= v->cur_speed >> 2;
+		v->UpdateViewport(true, true);
+		return true;
+	}
+
+	if (stop != StationID::Invalid() && v->frame == RVC_DRIVE_THROUGH_STOP_FRAME) {
+		/* Pull up into the next cell of a longer stop when nobody is there yet. */
+		RailLocation ahead = MetroRoadStep(v->GetRoadLocation(), DirToDiagDir(v->direction));
+		bool pull_up = ahead.layer == RailLayer::Underground && GetMetroRoadStopAt(ahead.tile) == stop &&
+				!HasVehicleOnTile(ahead.tile, [](const Vehicle *other) { return IsVehicleUnderground(other); });
+		if (!pull_up) {
+			MetroRoadVehicleArrives(v, stop);
+			return false;
+		}
+	}
+
+	if (v->current_order.IsType(OT_LEAVESTATION)) v->current_order.Free();
+
+	v->frame++;
+	v->x_pos = x;
+	v->y_pos = y;
+	v->UpdatePosition();
+	RoadZPosAffectSpeed(v, v->UpdateInclination(false, true));
+	return true;
+}
+
 bool IndividualRoadVehicleController(RoadVehicle *v, const RoadVehicle *prev)
 {
 	if (v->overtaking != 0)  {
-		if (IsTileType(v->tile, TileType::Station)) {
+		if (v->road_layer == RailLayer::Surface && IsTileType(v->tile, TileType::Station)) {
 			/* Force us to be not overtaking! */
 			v->overtaking = 0;
 		} else if (++v->overtaking_ctr >= RV_OVERTAKE_TIMEOUT) {
@@ -1199,8 +1509,18 @@ bool IndividualRoadVehicleController(RoadVehicle *v, const RoadVehicle *prev)
 		(HasBit(v->state, RVS_IN_DT_ROAD_STOP) ? v->state & RVSB_ROAD_STOP_TRACKDIR_MASK : v->state) +
 		(to_underlying(_settings_game.vehicle.road_side) << RVS_DRIVE_SIDE)) ^ v->overtaking][v->frame + 1];
 
+	if (v->road_layer == RailLayer::Underground) {
+		if (rd.x & RDE_NEXT_TILE) return MetroRoadVehicleEnterNextTile(v, prev, static_cast<DiagDirection>(rd.x & 3));
+		if (rd.x & RDE_TURNED) return MetroRoadVehicleTurned(v, prev, static_cast<DiagDirection>(rd.x & 3));
+		return MetroRoadVehicleMoveInTile(v, rd);
+	}
+
 	if (rd.x & RDE_NEXT_TILE) {
 		DiagDirection diagdir = static_cast<DiagDirection>(rd.x & 3);
+		if (HasMetroRoad()) {
+			const MetroPortal *portal = GetMetroRoadPortalAt(v->tile);
+			if (portal != nullptr && portal->towards_metro == diagdir) return MetroRoadVehicleEnterNextTile(v, prev, diagdir);
+		}
 		TileIndex tile = v->tile + TileOffsByDiagDir(diagdir);
 		Trackdir dir;
 
@@ -1757,7 +2077,7 @@ Trackdir RoadVehicle::GetVehicleTrackdir() const
 		return DiagDirToDiagTrackdir(GetRoadDepotDirection(this->tile));
 	}
 
-	if (IsBayRoadStopTile(this->tile)) {
+	if (this->road_layer == RailLayer::Surface && IsBayRoadStopTile(this->tile)) {
 		/* We'll assume the road vehicle is facing outwards */
 		return DiagDirToDiagTrackdir(GetBayRoadStopDir(this->tile)); // Road vehicle in a station
 	}

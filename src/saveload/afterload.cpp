@@ -9,6 +9,7 @@
 
 #include "../stdafx.h"
 #include "../metro_rail_internal.h"
+#include "../metro_road.h"
 #include "../void_map.h"
 #include "../signs_base.h"
 #include "../depot_base.h"
@@ -513,6 +514,9 @@ static void CheckGroundVehiclesAtCorrectZ()
 			/* Underground trains follow the metro rail height, not the surface. */
 			[[maybe_unused]] const Train *t = Train::From(v);
 			assert(t->z_pos == GetMetroRailZ(t->GetRailLocation(), t->x_pos, t->y_pos));
+		} else if (v->type == VehicleType::Road && RoadVehicle::From(v)->road_layer == RailLayer::Underground) {
+			[[maybe_unused]] const RoadVehicle *rv = RoadVehicle::From(v);
+			assert(rv->z_pos == GetMetroRoadZ(rv->GetRoadLocation(), rv->x_pos, rv->y_pos));
 		} else if (v->IsGroundVehicle()) {
 			/*
 			 * Either the vehicle is not actually on the given tile, i.e. it is
@@ -1002,6 +1006,7 @@ bool AfterLoadGame()
 
 	/* Validate the underground layer and add metro platforms to their station spread. */
 	ValidateMetroRailAfterLoad();
+	ValidateMetroRoadAfterLoad();
 
 	/* In version 6.1 we put the town index in the map-array. To do this, we need
 	 *  to use m2 (16bit big), so we need to clean m2, and that is where this is

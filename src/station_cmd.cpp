@@ -62,6 +62,8 @@
 #include "linkgraph/refresh.h"
 #include "station_cmd.h"
 #include "metro_cmd.h"
+#include "metro_road.h"
+#include "roadveh.h"
 #include "network/network.h"
 #include "waypoint_cmd.h"
 #include "landscape_cmd.h"
@@ -441,8 +443,8 @@ TileArea Station::GetTileArea(StationType type) const
 	switch (type) {
 		case StationType::Rail: return this->metro_platform.IsEmpty() ? TileArea{this->train_station} : this->metro_platform;
 		case StationType::Airport: return this->airport;
-		case StationType::Truck: return this->truck_station;
-		case StationType::Bus: return this->bus_station;
+		case StationType::Truck: return this->metro_road_stop.IsEmpty() ? TileArea{this->truck_station} : this->metro_road_stop;
+		case StationType::Bus: return this->metro_road_stop.IsEmpty() ? TileArea{this->bus_station} : this->metro_road_stop;
 		case StationType::Dock:
 		case StationType::Oilrig: return this->docking_station;
 		default: NOT_REACHED();
@@ -721,7 +723,7 @@ static CommandCost BuildStationPart(Station **st, DoCommandFlags flags, bool reu
 			return CommandCost(CMD_ERROR);
 		}
 
-		if (!(*st)->metro_platform.IsEmpty()) return CMD_ERROR;
+		if ((*st)->HasMetroStop()) return CMD_ERROR;
 		CommandCost ret = CheckStationSpread((*st)->spread, area);
 		if (ret.Failed()) return ret;
 	} else {
@@ -878,6 +880,95 @@ CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool kee
 	station->spread = {};
 	station->facilities.Reset(StationFacility::Train);
 	station->AfterStationTileSetChange(false, StationType::Rail);
+	delete station;
+	return cost;
+}
+
+/**
+ * Build a straight underground drive-through road stop as a station of its own, laying the road it needs.
+ * @param flags Command flags.
+ * @param tile The northern tile of the stop.
+ * @param roadtype Road or tram type of the stop.
+ * @param stop_type Bus or truck stop.
+ * @param axis Direction of the road through the stop.
+ * @param length Number of tiles along the axis.
+ * @return The cost or the error.
+ */
+CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length)
+{
+	if (!Company::IsValidID(_current_company) || !IsValidTile(tile) || !ValParamRoadType(roadtype) || stop_type >= RoadStopType::End ||
+			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
+	const uint width = axis == Axis::X ? length : 1;
+	const uint height = axis == Axis::Y ? length : 1;
+	if (TileX(tile) + width >= Map::SizeX() || TileY(tile) + height >= Map::SizeY()) return CMD_ERROR;
+
+	const TileArea area(tile, width, height);
+	CommandCost authority = CheckIfAuthorityAllowsNewStation(tile, flags);
+	if (authority.Failed()) return authority;
+	CommandCost spread = CheckStationSpread({}, area);
+	if (spread.Failed()) return spread;
+
+	const Price price = stop_type == RoadStopType::Bus ? Price::BuildStationBus : Price::BuildStationTruck;
+	CommandCost cost(ExpensesType::Construction);
+	for (TileIndex part : area) {
+		CommandCost check = CheckMetroRoadStopTile(part, roadtype, axis);
+		if (check.Failed()) return check;
+		cost.AddCost(check.GetCost());
+		cost.AddCost(_price[price]);
+	}
+
+	Station *station = nullptr;
+	CommandCost station_cost = BuildStationPart(&station, flags, false, area, StationNaming::Road);
+	if (station_cost.Failed()) return station_cost;
+	if (!flags.Test(DoCommandFlag::Execute)) return cost;
+
+	const RoadTramType rtt = GetRoadTramType(roadtype);
+	for (TileIndex part : area) {
+		if (GetMetroRoadBits({part, RailLayer::Underground}, rtt).None()) {
+			[[maybe_unused]] CommandCost road = Command<Commands::BuildMetroRoad>::Do(DoCommandFlag::Execute, part, roadtype, AxisToRoadBits(axis));
+			assert(road.Succeeded());
+		}
+		SetMetroRoadStopTile(part, station->index, stop_type);
+	}
+	station->AddFacility(stop_type == RoadStopType::Bus ? StationFacility::BusStop : StationFacility::TruckStop, area.tile);
+	station->metro_road_stop = area;
+	station->metro_road_stop_type = stop_type;
+	station->spread.Add(area);
+	Company::Get(station->owner)->infrastructure.station += length;
+	station->AfterStationTileSetChange(true, stop_type == RoadStopType::Bus ? StationType::Bus : StationType::Truck);
+	return cost;
+}
+
+/**
+ * Remove a whole underground road stop, leaving the road it stands on.
+ * @param flags Command flags.
+ * @param tile Any tile of the stop.
+ * @return The cost or the error.
+ */
+CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex tile)
+{
+	if (!Company::IsValidID(_current_company) || !IsValidTile(tile)) return CMD_ERROR;
+	Station *station = Station::GetIfValid(GetMetroRoadStopAt(tile));
+	if (station == nullptr || station->metro_road_stop.IsEmpty()) return CommandCost(STR_ERROR_THERE_IS_NO_STATION);
+	if (station->owner != _current_company) return CheckOwnership(station->owner);
+
+	const TileArea area = station->metro_road_stop;
+	const RoadStopType stop_type = station->metro_road_stop_type;
+	CommandCost cost(ExpensesType::Construction);
+	for (TileIndex part : area) {
+		if (HasVehicleOnTile(part, [](const Vehicle *v) {
+			return v->type == VehicleType::Road && RoadVehicle::From(v)->road_layer == RailLayer::Underground;
+		})) return CommandCost(STR_ERROR_ROAD_VEHICLE_IN_THE_WAY);
+		cost.AddCost(_price[stop_type == RoadStopType::Bus ? Price::ClearStationBus : Price::ClearStationTruck]);
+	}
+	if (!flags.Test(DoCommandFlag::Execute)) return cost;
+
+	for (TileIndex part : area) SetMetroRoadStopTile(part, StationID::Invalid(), RoadStopType::Bus);
+	Company::Get(station->owner)->infrastructure.station -= area.w * area.h;
+	station->metro_road_stop = {};
+	station->spread = {};
+	station->facilities.Reset(stop_type == RoadStopType::Bus ? StationFacility::BusStop : StationFacility::TruckStop);
+	station->AfterStationTileSetChange(false, stop_type == RoadStopType::Bus ? StationType::Bus : StationType::Truck);
 	delete station;
 	return cost;
 }
@@ -2176,6 +2267,9 @@ CommandCost CmdBuildRoadStop(DoCommandFlags flags, TileIndex tile, uint8_t width
 
 	TileArea roadstop_area(tile, width, length);
 	if (CommandCost ret = CheckStationSpread({}, roadstop_area); ret.Failed()) return ret;
+	for (TileIndex cur_tile : roadstop_area) {
+		if (IsMetroPortalFootprint(cur_tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	}
 
 	if (distant_join && (!_settings_game.station.distant_join_stations || !Station::IsValidID(station_to_join))) return CMD_ERROR;
 

@@ -49,6 +49,8 @@
 #include "misc_cmd.h"
 #include "metro_cmd.h"
 #include "metro_gui.h"
+#include "metro_road_internal.h"
+#include "roadveh.h"
 #include "metro_rail_internal.h"
 #include "toolbar_gui.h"
 #include "train.h"
@@ -3030,6 +3032,10 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
 		IConsolePrint(CC_HELP, "  metro convert <x1> <y1> <x2> <y2> <rail|elrail|monorail|maglev>  (convert underground rail in the area)");
 		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
+		IConsolePrint(CC_HELP, "  metro roaddemo|tramdemo [<x> <y>]  (the same with an underground road or tramway, two stops and a bus or tram)");
+		IConsolePrint(CC_HELP, "  metro road <x1> <y1> <x2> <y2> [tram]    metro unroad <x1> <y1> <x2> <y2> [tram]  (straight run of underground road)");
+		IConsolePrint(CC_HELP, "  metro roadportal <x> <y> <ne|se|sw|nw>  (on flat surface road)    metro unroadportal <x> <y>");
+		IConsolePrint(CC_HELP, "  metro roadstop <x> <y> <x|y> <length> [bus|truck] [tram]    metro unroadstop <x> <y>");
 		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
 		IConsolePrint(CC_HELP, "  metro view [on|off]  (switch between the surface and the underground view)");
 		IConsolePrint(CC_HELP, "  metro info  (counts and a state hash for comparing clients)");
@@ -3062,6 +3068,82 @@ static bool ConMetro(std::span<std::string_view> argv)
 		return true;
 	}
 
+	if (StrEqualsIgnoreCase(action, "roaddemo") || StrEqualsIgnoreCase(action, "tramdemo")) {
+		RoadType roadtype = StrEqualsIgnoreCase(action, "tramdemo") ? _last_built_tramtype : _last_built_roadtype;
+		if (argv.size() == 2) {
+			BuildMetroDemoLine(std::nullopt, roadtype);
+			return true;
+		}
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		BuildMetroDemoLine(*tile, roadtype);
+		return true;
+	}
+
+	auto has_word = [&](std::string_view word) {
+		return std::ranges::any_of(argv.subspan(2), [&](std::string_view arg) { return StrEqualsIgnoreCase(arg, word); });
+	};
+
+	if (StrEqualsIgnoreCase(action, "road") || StrEqualsIgnoreCase(action, "unroad")) {
+		auto start = tile_at(2);
+		auto end = tile_at(4);
+		if (!start.has_value() || !end.has_value()) return false;
+		if (TileX(*start) != TileX(*end) && TileY(*start) != TileY(*end)) {
+			IConsolePrint(CC_ERROR, "An underground road must be straight along the X or Y axis.");
+			return true;
+		}
+		RoadType roadtype = has_word("tram") ? _last_built_tramtype : _last_built_roadtype;
+		Axis axis = TileY(*start) == TileY(*end) && *start != *end ? Axis::X : TileX(*start) == TileX(*end) && *start != *end ? Axis::Y : Axis::X;
+		/* Whole tiles at both ends; start_half/end_half follow the drag direction as in CmdBuildLongRoad. */
+		bool forward = *start <= *end;
+		if (StrEqualsIgnoreCase(action, "road")) {
+			Command<Commands::BuildMetroRoadLong>::Post(STR_ERROR_CAN_T_BUILD_ROAD_HERE, CcMetroConsole, *end, *start, roadtype, axis, !forward, forward);
+		} else {
+			Command<Commands::RemoveMetroRoadLong>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcMetroConsole, *end, *start, roadtype, axis, !forward, forward);
+		}
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "roadportal")) {
+		auto tile = tile_at(2);
+		auto direction = argv.size() > 4 ? ParseMetroDirection(argv[4]) : std::nullopt;
+		if (!tile.has_value() || !direction.has_value()) return false;
+		Command<Commands::BuildMetroRoadPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroConsole, *tile, *direction);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "unroadportal")) {
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcMetroConsole, *tile);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "roadstop")) {
+		auto tile = tile_at(2);
+		auto length = number(5);
+		if (!tile.has_value() || argv.size() < 6 || !length.has_value() || *length == 0 || *length > UINT8_MAX) return false;
+		Axis axis;
+		if (StrEqualsIgnoreCase(argv[4], "x")) {
+			axis = Axis::X;
+		} else if (StrEqualsIgnoreCase(argv[4], "y")) {
+			axis = Axis::Y;
+		} else {
+			return false;
+		}
+		RoadType roadtype = has_word("tram") ? _last_built_tramtype : _last_built_roadtype;
+		RoadStopType type = has_word("truck") ? RoadStopType::Truck : RoadStopType::Bus;
+		Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroConsole, *tile, roadtype, type, axis, static_cast<uint8_t>(*length));
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "unroadstop")) {
+		auto tile = tile_at(2);
+		if (!tile.has_value()) return false;
+		Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, *tile);
+		return true;
+	}
+
 	if (StrEqualsIgnoreCase(action, "toolbar")) {
 		if (ShowMetroToolbar() == nullptr) IConsolePrint(CC_ERROR, "Join a company before building a metro line.");
 		return true;
@@ -3088,8 +3170,19 @@ static bool ConMetro(std::span<std::string_view> argv)
 			mix(train->index.base()); mix(train->tile.base()); mix(to_underlying(train->rail_layer)); mix(train->x_pos); mix(train->y_pos); mix(train->z_pos);
 			underground_parts += train->rail_layer == RailLayer::Underground;
 		}
-		IConsolePrint(CC_INFO, "Metro: {} cells, {} portals, {} layered holds, {} train parts underground, state hash {:016x}.",
-			_metro_cells.size(), _metro_portals.size(), GetLayeredReservationRecords().size(), underground_parts, hash);
+		for (const auto &[tile, cell] : _metro_road_cells) {
+			mix(tile.base()); mix(cell.AllBits().base()); mix(cell.owner.base()); mix(cell.station.base()); mix(to_underlying(cell.downhill));
+			for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) mix(to_underlying(cell.GetType(rtt)));
+		}
+		for (const auto &[surface, portal] : _metro_road_portals) { mix(surface.base()); mix(portal.underground.base()); mix(to_underlying(portal.towards_metro)); }
+		size_t underground_road_parts = 0;
+		for (const RoadVehicle *rv : RoadVehicle::Iterate()) {
+			mix(rv->index.base()); mix(rv->tile.base()); mix(to_underlying(rv->road_layer)); mix(rv->x_pos); mix(rv->y_pos); mix(rv->z_pos); mix(rv->state); mix(rv->frame);
+			underground_road_parts += rv->road_layer == RailLayer::Underground;
+		}
+		IConsolePrint(CC_INFO, "Metro: {} cells, {} portals, {} layered holds, {} train parts underground, {} road cells, {} road portals, {} road vehicle parts underground, state hash {:016x}.",
+			_metro_cells.size(), _metro_portals.size(), GetLayeredReservationRecords().size(), underground_parts,
+			_metro_road_cells.size(), _metro_road_portals.size(), underground_road_parts, hash);
 		return true;
 	}
 

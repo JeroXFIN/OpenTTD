@@ -453,11 +453,12 @@ void AfterLoadVehiclesPhase2(bool part_of_load)
 
 					rv->roadtype = Engine::Get(rv->engine_type)->VehInfo<RoadVehicleInfo>().roadtype;
 					rv->compatible_roadtypes = GetRoadTypeInfo(rv->roadtype)->powered_roadtypes;
-					RoadTramType rtt = GetRoadTramType(rv->roadtype);
 					for (RoadVehicle *u = rv; u != nullptr; u = u->Next()) {
 						u->roadtype = rv->roadtype;
 						u->compatible_roadtypes = rv->compatible_roadtypes;
-						if (GetRoadType(u->tile, rtt) == INVALID_ROADTYPE) SlErrorCorrupt("Road vehicle on invalid road type");
+						/* An underground part is on a metro road cell, not on the surface tile. */
+						if (u->road_layer == RailLayer::Underground && !HasMetroRoadCell(u->tile)) SlErrorCorrupt("Underground road vehicle off the underground road");
+						if (u->GetLayerRoadType() == INVALID_ROADTYPE) SlErrorCorrupt("Road vehicle on invalid road type");
 					}
 
 					RoadVehUpdateCache(rv);
@@ -863,6 +864,7 @@ public:
 		SaveLoad::Variable<VarFileType::U8>("overtaking_ctr", SLE_OBJECT_ADDRESS(RoadVehicle, overtaking_ctr)),
 		SaveLoad::Variable<VarFileType::U16>("crashed_ctr", SLE_OBJECT_ADDRESS(RoadVehicle, crashed_ctr)),
 		SaveLoad::Variable<VarFileType::U8>("reverse_ctr", SLE_OBJECT_ADDRESS(RoadVehicle, reverse_ctr)),
+		SaveLoad::Variable<VarFileType::U8>("road_layer", SLE_OBJECT_ADDRESS(RoadVehicle, road_layer), SaveLoadVersion::MetroRoad),
 		SaveLoad::Vector<VarFileType::U8>("path.td", SLE_GLOBAL_ADDRESS(rv_path_td), SaveLoadVersion::RoadvehPathCache, SaveLoadVersion::PathCacheFormat),
 		SaveLoad::Vector<VarFileType::U32>("path.tile", SLE_GLOBAL_ADDRESS(rv_path_tile), SaveLoadVersion::RoadvehPathCache, SaveLoadVersion::PathCacheFormat),
 		SaveLoad::StructList<SlVehicleRoadVehPath>("path", SaveLoadVersion::PathCacheFormat),

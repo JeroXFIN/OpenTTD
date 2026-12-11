@@ -9,6 +9,7 @@ add_test_files(
     metro_construction.cpp
     metro_integration.cpp
     metro_projection.cpp
+    metro_road.cpp
     metro_test_util.h
     mock_environment.h
     mock_fontcache.h

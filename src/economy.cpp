@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "metro_road.h"
 #include <ranges>
 #include "company_base.h"
 #include "company_func.h"
@@ -466,6 +467,7 @@ void ChangeOwnershipOfCompanyItems(Owner old_owner, Owner new_owner)
 	/*  Change ownership of tiles */
 	{
 		ChangeMetroOwner(old_owner, new_owner);
+		ChangeMetroRoadOwner(old_owner, new_owner);
 		for (const auto tile : Map::Iterate()) {
 			ChangeTileOwner(tile, old_owner, new_owner);
 		}
@@ -496,7 +498,7 @@ void ChangeOwnershipOfCompanyItems(Owner old_owner, Owner new_owner)
 	/* convert owner of stations (including deleted ones, but excluding buoys) */
 	for (Station *st : Station::Iterate()) {
 		if (st->owner == old_owner) {
-			if (new_owner == INVALID_OWNER && !st->metro_platform.IsEmpty()) {
+			if (new_owner == INVALID_OWNER && st->HasMetroStop()) {
 				delete st;
 				continue;
 			}
@@ -1824,7 +1826,7 @@ static void LoadUnloadVehicle(Vehicle *front)
 		if (front->type == VehicleType::Train && Train::From(moving_front)->rail_layer == RailLayer::Surface) {
 			TriggerStationRandomisation(st, moving_front->tile, StationRandomTrigger::VehicleLoads);
 			TriggerStationAnimation(st, moving_front->tile, StationAnimationTrigger::VehicleLoads);
-		} else if (front->type == VehicleType::Road) {
+		} else if (front->type == VehicleType::Road && !IsVehicleUnderground(front)) {
 			TriggerRoadStopRandomisation(st, front->tile, StationRandomTrigger::VehicleLoads);
 			TriggerRoadStopAnimation(st, front->tile, StationAnimationTrigger::VehicleLoads);
 		}

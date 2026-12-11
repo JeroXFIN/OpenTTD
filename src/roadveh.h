@@ -17,6 +17,7 @@
 #include "road.h"
 #include "road_map.h"
 #include "newgrf_engine.h"
+#include "metro_road.h"
 
 struct RoadVehicle;
 
@@ -112,11 +113,27 @@ struct RoadVehicle final : public GroundVehicle<RoadVehicle, VehicleType::Road> 
 	uint16_t crashed_ctr = 0; ///< Animation counter when the vehicle has crashed. @see RoadVehIsCrashed
 	uint8_t reverse_ctr = 0;
 
+	RailLayer road_layer = RailLayer::Surface; ///< Whether this part drives on the surface or on the underground road layer.
+
 	RoadType roadtype = INVALID_ROADTYPE; ///< NOSAVE: Roadtype of this vehicle.
 	VehicleID disaster_vehicle = VehicleID::Invalid(); ///< NOSAVE: Disaster vehicle targetting this vehicle.
 	RoadTypes compatible_roadtypes{}; ///< NOSAVE: Roadtypes this consist is powered on.
 
 	RoadVehicle(VehicleID index) : GroundVehicleBase(index) {}
+
+	/** The location of this part, on its layer. */
+	RailLocation GetRoadLocation() const { return {this->tile, this->road_layer}; }
+
+	/**
+	 * The road or tram type this vehicle part drives on, underground or on the surface.
+	 * @return The road type under the vehicle, of its own road/tram kind.
+	 */
+	inline RoadType GetLayerRoadType() const
+	{
+		RoadTramType rtt = GetRoadTramType(this->roadtype);
+		return this->road_layer == RailLayer::Surface ? GetRoadType(this->tile, rtt) : GetMetroRoadType(this->GetRoadLocation(), rtt);
+	}
+
 	/** We want to 'destruct' the right class. */
 	~RoadVehicle() override { this->PreDestructor(); }
 
@@ -137,6 +154,7 @@ struct RoadVehicle final : public GroundVehicle<RoadVehicle, VehicleType::Road> 
 	void OnNewEconomyDay() override;
 	uint Crash(bool flooded = false) override;
 	Trackdir GetVehicleTrackdir() const override;
+	int UpdateInclination(bool new_tile, bool update_delta);
 	TileIndex GetOrderStationLocation(StationID station) override;
 	ClosestDepot FindClosestDepot() override;
 
@@ -278,8 +296,10 @@ protected: // These functions should not be called outside acceleration code.
 	 */
 	inline uint16_t GetMaxTrackSpeed() const
 	{
-		return GetRoadTypeInfo(GetRoadType(this->tile, GetRoadTramType(this->roadtype)))->max_speed;
+		RoadType type = this->GetLayerRoadType();
+		return type == INVALID_ROADTYPE ? 0 : GetRoadTypeInfo(type)->max_speed;
 	}
+
 
 	/**
 	 * Checks if the vehicle is at a tile that can be sloped.

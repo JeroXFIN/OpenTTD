@@ -9,6 +9,7 @@
 
 #include "../stdafx.h"
 #include "../metro_rail.h"
+#include "../metro_road.h"
 
 #include "saveload.h"
 #include "saveload_error.hpp"
@@ -131,6 +132,7 @@ void AfterLoadCompanyStats()
 	/* Reset infrastructure statistics to zero. */
 	for (Company *c : Company::Iterate()) c->infrastructure = {};
 	CountCompanyMetroInfrastructure();
+	CountCompanyMetroRoadInfrastructure();
 
 	/* Collect airport count. */
 	for (const Station *st : Station::Iterate()) {

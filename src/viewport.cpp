@@ -62,6 +62,7 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_road.h"
 #include "metro_rail.h"
 #include "core/backup_type.hpp"
 #include "landscape.h"
@@ -1338,7 +1339,7 @@ static void ViewportAddLandscape()
 					DrawMetroViewTile(&_cur_ti);
 				} else {
 					_tile_type_procs[tile_type]->draw_tile_proc(&_cur_ti);
-					if (tile_type != TileType::Void && HasMetroRail()) DrawMetroSurfaceTile(&_cur_ti);
+					if (tile_type != TileType::Void && (HasMetroRail() || HasMetroRoad())) DrawMetroSurfaceTile(&_cur_ti);
 				}
 				if (_cur_ti.tile != INVALID_TILE) DrawTileSelection(&_cur_ti);
 			}

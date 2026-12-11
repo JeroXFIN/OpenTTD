@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_road.h"
 #include "pbs.h"
 #include "error.h"
 #include "roadveh.h"
@@ -570,7 +571,7 @@ CommandCost EnsureNoVehicleOnGround(TileIndex tile)
 	 */
 	for (const Vehicle *v : VehiclesOnTile(tile)) {
 		if (v->type == VehicleType::Disaster || (v->type == VehicleType::Aircraft && v->subtype == AIR_SHADOW)) continue;
-		if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
+		if (IsVehicleUnderground(v)) continue;
 		if (v->z_pos > z) continue;
 
 		return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY + to_underlying(v->type));
@@ -594,7 +595,7 @@ CommandCost TunnelBridgeIsFree(TileIndex tile, TileIndex endtile, const Vehicle 
 		 */
 		for (const Vehicle *v : VehiclesOnTile(t)) {
 			if (v->type != VehicleType::Train && v->type != VehicleType::Road && v->type != VehicleType::Ship) continue;
-			if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
+			if (IsVehicleUnderground(v)) continue;
 			if (v == ignore) continue;
 			return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY + to_underlying(v->type));
 		}
@@ -2259,6 +2260,8 @@ void Vehicle::BeginLoading()
 {
 	if (this->type == VehicleType::Train) {
 		assert(GetRailStationAt(Train::From(this->GetMovingFront())->GetRailLocation()) == this->last_station_visited);
+	} else if (this->type == VehicleType::Road && RoadVehicle::From(this)->road_layer == RailLayer::Underground) {
+		assert(GetMetroRoadStopAt(this->tile) == this->last_station_visited);
 	} else {
 		assert(IsTileType(this->GetMovingFront()->tile, TileType::Station) || this->type == VehicleType::Ship);
 	}
@@ -2452,7 +2455,7 @@ void Vehicle::LeaveStation()
 	}
 	if (this->type == VehicleType::Road && !this->vehstatus.Test(VehState::Crashed)) {
 		/* Trigger road stop animation */
-		if (IsStationRoadStopTile(this->tile)) {
+		if (!IsVehicleUnderground(this) && IsStationRoadStopTile(this->tile)) {
 			TriggerRoadStopRandomisation(st, this->tile, StationRandomTrigger::VehicleDeparts);
 			TriggerRoadStopAnimation(st, this->tile, StationAnimationTrigger::VehicleDeparts);
 		}
@@ -2903,7 +2906,7 @@ void Vehicle::ShowVisualEffect() const
 	const Vehicle *v = this;
 
 	do {
-		if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) continue;
+		if (IsVehicleUnderground(v)) continue;
 		bool advanced = HasBit(v->vcache.cached_vis_effect, VE_ADVANCED_EFFECT);
 		int effect_offset = GB(v->vcache.cached_vis_effect, VE_OFFSET_START, VE_OFFSET_COUNT) - VE_OFFSET_CENTRE;
 		VisualEffectSpawnModel effect_model = VisualEffectSpawnModel::None;
@@ -3182,7 +3185,7 @@ bool CanVehicleUseStation(EngineID engine_type, const Station *st)
  */
 bool CanVehicleUseStation(const Vehicle *v, const Station *st)
 {
-	if (v->type == VehicleType::Road) return st->GetPrimaryRoadStop(RoadVehicle::From(v)) != nullptr;
+	if (v->type == VehicleType::Road) return st->GetPrimaryRoadStop(RoadVehicle::From(v)) != nullptr || CanRoadVehicleUseMetroStop(RoadVehicle::From(v), st);
 
 	return CanVehicleUseStation(v->engine_type, st);
 }

@@ -381,7 +381,11 @@ static bool DisasterTick_Ufo(DisasterVehicle *ufo)
 
 		uint dist = Delta(ufo->x_pos, target->x_pos) + Delta(ufo->y_pos, target->y_pos);
 
-		if (dist < TILE_SIZE && !target->vehstatus.Test(VehState::Hidden) && target->breakdown_ctr == 0) {
+		/* A vehicle underground is out of reach, like one in a depot: the UFO lands on the ground above it. */
+		const bool sheltered = target->vehstatus.Test(VehState::Hidden) || IsVehicleUnderground(target);
+		const int target_z = IsVehicleUnderground(target) ? GetSlopePixelZ(target->x_pos, target->y_pos) : target->z_pos;
+
+		if (dist < TILE_SIZE && !sheltered && target->breakdown_ctr == 0) {
 			target->breakdown_ctr = 3;
 			target->breakdown_delay = 140;
 		}
@@ -390,14 +394,14 @@ static bool DisasterTick_Ufo(DisasterVehicle *ufo)
 		GetNewVehiclePosResult gp = GetNewVehiclePos(ufo);
 
 		int z = ufo->z_pos;
-		if (dist <= TILE_SIZE && z > target->z_pos) z--;
+		if (dist <= TILE_SIZE && z > target_z) z--;
 		ufo->UpdatePosition(gp.x, gp.y, z);
 
 		/* If the vehicle is hidden in a depot or similar treat it as having "escaped" being crashed to avoid the Ufo looping forever,
 		 * but we'll still explode the surrounding area ;) */
-		if (z <= target->z_pos) {
+		if (z <= target_z) {
 			ufo->age++;
-			if (!target->vehstatus.Test(VehState::Hidden) && target->crashed_ctr == 0) {
+			if (!sheltered && target->crashed_ctr == 0) {
 				uint victims = target->Crash();
 				target->disaster_vehicle = VehicleID::Invalid();
 

@@ -11,6 +11,8 @@
 #include "yapf.hpp"
 #include "yapf_node_road.hpp"
 #include "../../roadstop_base.h"
+#include "../../metro_road_internal.h"
+#include "../../station_base.h"
 
 #include "../../safeguards.h"
 
@@ -462,8 +464,214 @@ Trackdir YapfRoadVehicleChooseTrack(const RoadVehicle *v, TileIndex tile, DiagDi
 	return (td_ret != Trackdir::Invalid) ? td_ret : trackdirs.GetNthSetBit(0).value();
 }
 
+namespace {
+
+/** Hash a tile, trackdir and layer into one key; the layer keeps the two levels of a tile apart. */
+uint32_t LayeredRoadKey(RailLocation location, Trackdir trackdir)
+{
+	static_assert(2 * MAX_MAP_SIZE_BITS + 5 <= 32);
+	return (location.tile.base() << 5) | (to_underlying(trackdir) << 1) | to_underlying(location.layer);
+}
+
+struct MetroRoadNodeKey : CYapfNodeKeyTrackDir {
+	RailLayer layer;
+
+	uint32_t CalcHash() const { return LayeredRoadKey({this->tile, this->layer}, this->td); }
+
+	bool operator==(const MetroRoadNodeKey &other) const
+	{
+		return CYapfNodeKeyTrackDir::operator==(other) && this->layer == other.layer;
+	}
+
+	void Dump(DumpTarget &dmp) const
+	{
+		CYapfNodeKeyTrackDir::Dump(dmp);
+		dmp.WriteValue("layer", this->layer == RailLayer::Surface ? "surface" : "underground");
+	}
+};
+
+struct MetroRoadNode : CYapfNodeT<MetroRoadNodeKey, MetroRoadNode> {
+	void Set(MetroRoadNode *parent, RailLocation location, Trackdir trackdir, bool choice)
+	{
+		CYapfNodeT::Set(parent, location.tile, trackdir, choice);
+		this->key.layer = location.layer;
+	}
+
+	RailLocation GetLocation() const { return {this->GetTile(), this->key.layer}; }
+};
+
+/** Follows road from one tile and layer to the next, through portals; the surface is left to the native follower. */
+struct MetroRoadFollower {
+	RailLocation new_tile;
+	TrackdirBits new_td_bits{};
+	int tiles_skipped = 0;
+	bool reversed = false;
+
+	bool Follow(const RoadVehicle *v, RailLocation old_tile, Trackdir trackdir)
+	{
+		const DiagDirection exit = TrackdirToExitdir(trackdir);
+		const RoadTramType rtt = GetRoadTramType(v->roadtype);
+		this->reversed = false;
+		this->tiles_skipped = 0;
+
+		if (old_tile.layer == RailLayer::Surface) {
+			const MetroPortal *portal = GetMetroRoadPortalAt(old_tile.tile);
+			if (portal == nullptr || exit != portal->towards_metro) {
+				CFollowTrackRoad follower(v);
+				if (!follower.Follow(old_tile.tile, trackdir)) return false;
+				this->new_tile = {follower.new_tile, RailLayer::Surface};
+				this->new_td_bits = follower.new_td_bits;
+				this->tiles_skipped = follower.tiles_skipped;
+				this->reversed = follower.new_tile == old_tile.tile;
+				return this->new_td_bits.Any();
+			}
+		}
+
+		this->new_tile = MetroRoadStep(old_tile, exit);
+		this->new_td_bits = {};
+		if (this->new_tile.tile != INVALID_TILE) {
+			if (this->new_tile.layer == RailLayer::Underground) {
+				RoadType type = GetMetroRoadType(this->new_tile, rtt);
+				if (type != INVALID_ROADTYPE && v->compatible_roadtypes.Test(type)) {
+					this->new_td_bits = GetMetroRoadTrackdirs(this->new_tile.tile, rtt, ReverseDiagDir(exit)) & DiagdirReachesTrackdirs(exit);
+				}
+			} else if (HasTileAnyRoadType(this->new_tile.tile, v->compatible_roadtypes)) {
+				this->new_td_bits = GetTileTrackStatus(this->new_tile.tile, TransportType::Road, rtt).trackdirs & DiagdirReachesTrackdirs(exit);
+			}
+		}
+		if (this->new_td_bits.Any()) return true;
+
+		/* A dead end underground: road vehicles turn around, trams only at the end of their track. */
+		if (old_tile.layer != RailLayer::Underground) return false;
+		if (rtt == RoadTramType::Tram && GetMetroRoadBits(old_tile, rtt).Count() != 1) return false;
+		this->new_tile = old_tile;
+		this->new_td_bits = GetMetroRoadTrackdirs(old_tile.tile, rtt) & DiagdirReachesTrackdirs(ReverseDiagDir(exit));
+		this->reversed = true;
+		return this->new_td_bits.Any();
+	}
+};
+
+struct CYapfMetroRoad;
+
+struct MetroRoadYapfTypes {
+	using Tpf = CYapfMetroRoad;
+	using TrackFollower = MetroRoadFollower;
+	using NodeList = ::NodeList<MetroRoadNode, 8, 10>;
+	using VehicleType = RoadVehicle;
+};
+
+/** A route search over both road layers, to an order's destination or to any of the vehicle owner's depots. */
+struct CYapfMetroRoad : CYapfBaseT<MetroRoadYapfTypes>, CYapfSegmentCostCacheNoneT<MetroRoadYapfTypes> {
+	const RoadVehicle *v;
+	TileIndex dest_tile = INVALID_TILE;
+	StationID dest_station = StationID::Invalid();
+	StationType station_type = StationType::Bus;
+	bool any_depot = false;
+	int max_cost = 0;
+
+	explicit CYapfMetroRoad(const RoadVehicle *v, bool any_depot, int max_cost) : v(v), any_depot(any_depot), max_cost(max_cost)
+	{
+		if (any_depot) return;
+		if (v->current_order.IsType(OT_GOTO_STATION) || v->current_order.IsType(OT_GOTO_WAYPOINT)) {
+			this->dest_station = v->current_order.GetDestination().ToStationID();
+			this->station_type = v->current_order.IsType(OT_GOTO_WAYPOINT) ? StationType::RoadWaypoint : v->IsBus() ? StationType::Bus : StationType::Truck;
+			this->dest_tile = CalcClosestStationTile(this->dest_station, v->tile, this->station_type);
+		} else {
+			this->dest_tile = v->dest_tile;
+		}
+	}
+
+	void PfFollowNode(MetroRoadNode &node)
+	{
+		MetroRoadFollower follower;
+		if (follower.Follow(this->v, node.GetLocation(), node.GetTrackdir())) this->AddMultipleNodes(&node, follower);
+	}
+
+	bool PfCalcCost(MetroRoadNode &node, const MetroRoadFollower *follower)
+	{
+		int length = IsDiagonalTrackdir(node.GetTrackdir()) ? YAPF_TILE_LENGTH : YAPF_TILE_CORNER_LENGTH;
+		if (follower->reversed) length += YAPF_TILE_LENGTH;
+		if (node.key.layer == RailLayer::Surface && IsTileType(node.GetTile(), TileType::Station)) length += YAPF_TILE_LENGTH / 2;
+		node.cost = node.parent->cost + length + follower->tiles_skipped * YAPF_TILE_LENGTH;
+		return this->max_cost == 0 || node.cost <= this->max_cost;
+	}
+
+	bool PfCalcEstimate(MetroRoadNode &node)
+	{
+		/* Every step moves at most one tile, the cheapest step being a corner, and portals join neighbouring tiles. */
+		node.estimate = node.cost;
+		if (IsValidTile(this->dest_tile)) node.estimate += DistanceManhattan(node.GetTile(), this->dest_tile) * YAPF_TILE_CORNER_LENGTH;
+		return true;
+	}
+
+	bool PfDetectDestination(const MetroRoadNode &node) const
+	{
+		const RailLocation location = node.GetLocation();
+		if (this->any_depot) {
+			return location.layer == RailLayer::Surface && IsRoadDepotTile(location.tile) && GetTileOwner(location.tile) == this->v->owner;
+		}
+		if (this->dest_station != StationID::Invalid()) {
+			if (location.layer == RailLayer::Underground) {
+				return GetMetroRoadStopAt(location.tile) == this->dest_station &&
+						GetMetroRoadStopType(location.tile) == (this->station_type == StationType::Bus ? RoadStopType::Bus : RoadStopType::Truck);
+			}
+			return IsTileType(location.tile, TileType::Station) && GetStationIndex(location.tile) == this->dest_station &&
+					GetStationType(location.tile) == this->station_type && (!this->v->HasArticulatedPart() || IsDriveThroughStopTile(location.tile));
+		}
+		return location.layer == RailLayer::Surface && location.tile == this->dest_tile;
+	}
+
+	char TransportTypeChar() const { return 'r'; }
+};
+
+struct LayeredRoadRoute {
+	const MetroRoadNode *first = nullptr; ///< The startup node the route begins with.
+	const MetroRoadNode *last = nullptr; ///< The node at the end of the route.
+	bool uses_metro = false;
+	bool found = false;
+};
+
+LayeredRoadRoute FindLayeredRoadRoute(CYapfMetroRoad &pathfinder, RailLocation origin, TrackdirBits trackdirs)
+{
+	for (Trackdir td : trackdirs) {
+		MetroRoadNode &start = pathfinder.CreateNewNode();
+		start.Set(nullptr, origin, td, false);
+		pathfinder.AddStartupNode(start);
+	}
+	LayeredRoadRoute route;
+	route.found = pathfinder.FindPath(nullptr);
+	const MetroRoadNode *node = pathfinder.GetBestNode();
+	if (node == nullptr) return route;
+	route.last = node;
+	route.uses_metro = origin.layer == RailLayer::Underground;
+	for (; node->parent != nullptr; node = node->parent) route.uses_metro |= node->key.layer == RailLayer::Underground;
+	route.first = node;
+	return route;
+}
+
+} // namespace
+
+bool YapfRoadVehicleChooseLayeredTrack(const RoadVehicle *v, RailLocation location, TrackdirBits trackdirs, Trackdir &choice, bool &path_found)
+{
+	CYapfMetroRoad pathfinder(v, false, 0);
+	LayeredRoadRoute route = FindLayeredRoadRoute(pathfinder, location, trackdirs);
+	path_found = route.found;
+	if (route.first == nullptr || (!route.uses_metro && location.layer == RailLayer::Surface && !IsVehicleUnderground(v))) return false;
+	choice = route.first->GetTrackdir();
+	return true;
+}
+
 FindDepotData YapfRoadVehicleFindNearestDepot(const RoadVehicle *v, int max_distance)
 {
+	if (v->road_layer == RailLayer::Underground) {
+		Trackdir trackdir = v->GetVehicleTrackdir();
+		if (!IsValidTrackdir(trackdir) || !GetMetroRoadTrackdirs(v->tile, GetRoadTramType(v->roadtype)).Test(trackdir)) return FindDepotData();
+		CYapfMetroRoad pathfinder(v, true, max_distance);
+		LayeredRoadRoute route = FindLayeredRoadRoute(pathfinder, v->GetRoadLocation(), trackdir);
+		if (!route.found) return FindDepotData();
+		return FindDepotData(route.last->GetTile(), route.last->cost);
+	}
+
 	TileIndex tile = v->tile;
 	Trackdir trackdir = v->GetVehicleTrackdir();
 

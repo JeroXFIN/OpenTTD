@@ -13,6 +13,9 @@
 #include "tile_type.h"
 #include "track_type.h"
 #include "rail_type.h"
+#include "road_type.h"
+#include "station_type.h"
+#include "direction_type.h"
 #include "vehicle_type.h"
 #include "window_type.h"
 
@@ -36,6 +39,13 @@ void PlaceMetroDemolish(TileIndex start, TileIndex end, Track track);
 void PlaceMetroPortal(TileIndex tile, bool remove);
 void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool remove);
 void PlaceMetroConvertRail(TileIndex start, TileIndex end, RailType railtype, bool diagonal);
+
+/* Underground construction from the road and tram toolbars. */
+void PlaceMetroRoad(TileIndex start, TileIndex end, RoadType roadtype, Axis axis, bool start_half, bool end_half, bool remove);
+void PlaceMetroRoadDemolish(TileIndex start, TileIndex end);
+void PlaceMetroRoadPortal(TileIndex tile, RoadType roadtype, bool remove);
+void PlaceMetroRoadStop(TileIndex start, TileIndex end, RoadType roadtype, RoadStopType stop_type, bool remove);
+void PlaceMetroConvertRoad(TileIndex start, TileIndex end, RoadType roadtype, bool diagonal);
 
 Window *ShowMetroToolbar();
 

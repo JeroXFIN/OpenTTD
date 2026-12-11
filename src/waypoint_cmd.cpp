@@ -32,6 +32,7 @@
 #include "water.h"
 #include "company_gui.h"
 #include "waypoint_cmd.h"
+#include "metro_rail.h"
 #include "landscape_cmd.h"
 #include "station_layout_type.h"
 
@@ -388,6 +389,9 @@ CommandCost CmdBuildRoadWaypoint(DoCommandFlags flags, TileIndex start_tile, Axi
 
 	TileArea roadstop_area(start_tile, width, height);
 	if (CommandCost ret = CheckStationSpread({}, roadstop_area); ret.Failed()) return ret;
+	for (TileIndex cur_tile : roadstop_area) {
+		if (IsMetroPortalFootprint(cur_tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	}
 
 	/* Total road stop cost. */
 	Money unit_cost;

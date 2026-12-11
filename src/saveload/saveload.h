@@ -425,6 +425,7 @@ enum class SaveLoadVersion : uint16_t {
 	DoubleEndedShips, ///< Saveload version: 368, GitHub pull request: 16002\n Double-ended (NewGRF-only) ships can reverse without turning.
 	EngineRenewsOwnership, ///< Saveload version: 369, GitHub pull request: 16186\n Engine renews are now owned by company or group instead of a pool.
 	Metro, ///< Saveload version: 370, OpenTTD Metro fork\n Sparse underground rail layer, portals, metro stations and per-part train rail layer.
+	MetroRoad, ///< Saveload version: 371, OpenTTD Metro fork\n Underground roads and tramways, road portals, underground road stops and per-part road vehicle layer.
 
 	MaxVersion, ///< Highest possible saveload version.
 };

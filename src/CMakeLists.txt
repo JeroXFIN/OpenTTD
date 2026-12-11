@@ -272,6 +272,9 @@ add_files(
     metro_gui.h
     metro_rail.cpp
     metro_rail.h
+    metro_road.cpp
+    metro_road.h
+    metro_road_internal.h
     misc.cpp
     misc_cmd.cpp
     misc_cmd.h

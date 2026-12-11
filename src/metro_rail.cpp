@@ -11,6 +11,7 @@
 #include "metro_rail.h"
 #include "tilearea_type.h"
 #include "metro_rail_internal.h"
+#include "metro_road.h"
 #include "bridge_map.h"
 #include "command_func.h"
 #include "company_base.h"
@@ -280,6 +281,7 @@ void SetMetroTrackReservation(TileIndex tile, TrackBits reservation)
 
 bool IsMetroRampOrPortal(TileIndex tile)
 {
+	if (IsMetroRoadRampOrPortal(tile)) return true;
 	if (_metro_portals.empty()) return false;
 	if (_metro_portals.contains(tile)) return true;
 	const MetroCell *cell = FindMetroCell(tile);
@@ -288,6 +290,7 @@ bool IsMetroRampOrPortal(TileIndex tile)
 
 bool IsMetroPortalFootprint(TileIndex tile)
 {
+	if (IsMetroRoadFootprint(tile)) return true;
 	if (_metro_portals.empty()) return false;
 	if (_metro_portals.contains(tile)) return true;
 	const MetroCell *cell = FindMetroCell(tile);
@@ -296,6 +299,7 @@ bool IsMetroPortalFootprint(TileIndex tile)
 
 bool IsMetroRampExposedAt(TileIndex tile, int min_height)
 {
+	if (IsMetroRoadRampExposedAt(tile, min_height)) return true;
 	if (_metro_portals.empty()) return false;
 	const MetroCell *cell = FindMetroCell(tile);
 	return cell != nullptr && cell->downhill != DiagDirection::Invalid && min_height * static_cast<int>(TILE_HEIGHT) < cell->high_z;
@@ -311,6 +315,7 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, RailType ra
 	if (!CanBuildMetro(railtype) || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	if (!IsDryMetroCoordinate(tile)) return CommandCost(STR_ERROR_CAN_T_BUILD_ON_WATER);
 	if (IsMetroRampOrPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (HasMetroRoadCell(tile)) return CommandCost(STR_ERROR_MUST_REMOVE_ROAD_FIRST);
 
 	const MetroCell *cell = FindMetroCell(tile);
 	TrackBits tracks{};
@@ -435,7 +440,7 @@ CommandCost CmdConvertMetroRail(DoCommandFlags flags, TileIndex tile, TileIndex 
 	bool converted = false;
 	for (TileIndex cur_tile : CreateOrthoDiagonalArea(tile, area_start, diagonal)) {
 		MetroCell *cell = FindMetroCell(cur_tile);
-		if (cell == nullptr || cell->railtype == totype) continue;
+		if (cell == nullptr || cell->tracks.None() || cell->railtype == totype) continue;
 		if (cell->owner != _current_company) {
 			error = CheckOwnership(cell->owner);
 			continue;
@@ -485,7 +490,7 @@ CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirect
 	TileIndex cursor = tile;
 	for (int i = 0; i < ramp_length; i++) {
 		cursor = AddTileIndexDiffCWrap(cursor, TileIndexDiffCByDiagDir(direction));
-		if (!IsDryMetroCoordinate(cursor) || HasMetroTrack(cursor)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+		if (!IsDryMetroCoordinate(cursor) || HasMetroTrack(cursor) || HasMetroRoadCell(cursor)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
 		for (int z = 0; z <= height; z++) {
 			if (IsTunnelInWay(cursor, z)) return CommandCost(STR_ERROR_ANOTHER_TUNNEL_IN_THE_WAY);
 		}

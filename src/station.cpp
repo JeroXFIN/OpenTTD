@@ -351,10 +351,11 @@ uint Station::GetCatchmentRadius() const
 		if (this->bus_stops != nullptr) ret = std::max<uint>(ret, CA_BUS);
 		if (this->truck_stops != nullptr) ret = std::max<uint>(ret, CA_TRUCK);
 		if (!this->train_station.IsEmpty() || !this->metro_platform.IsEmpty()) ret = std::max<uint>(ret, CA_TRAIN);
+		if (!this->metro_road_stop.IsEmpty()) ret = std::max<uint>(ret, this->metro_road_stop_type == RoadStopType::Bus ? CA_BUS : CA_TRUCK);
 		if (!this->ship_station.IsEmpty()) ret = std::max<uint>(ret, CA_DOCK);
 		if (!this->airport.IsEmpty()) ret = std::max<uint>(ret, this->airport.GetSpec()->catchment);
 	} else {
-		if (this->bus_stops != nullptr || this->truck_stops != nullptr || !this->train_station.IsEmpty() || !this->metro_platform.IsEmpty() || !this->ship_station.IsEmpty() || !this->airport.IsEmpty()) {
+		if (this->bus_stops != nullptr || this->truck_stops != nullptr || !this->train_station.IsEmpty() || this->HasMetroStop() || !this->ship_station.IsEmpty() || !this->airport.IsEmpty()) {
 			ret = CA_UNMODIFIED;
 		}
 	}
@@ -488,6 +489,12 @@ void Station::RecomputeCatchment(bool no_clear_nearby_lists)
 
 	for (TileIndex tile : this->metro_platform) {
 		for (TileIndex covered : TileArea(tile, 1, 1).Expand(_settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED)) {
+			this->catchment_tiles.Add(covered);
+		}
+	}
+	const uint road_stop_radius = !_settings_game.station.modified_catchment ? CA_UNMODIFIED : this->metro_road_stop_type == RoadStopType::Bus ? CA_BUS : CA_TRUCK;
+	for (TileIndex tile : this->metro_road_stop) {
+		for (TileIndex covered : TileArea(tile, 1, 1).Expand(road_stop_radius)) {
 			this->catchment_tiles.Add(covered);
 		}
 	}

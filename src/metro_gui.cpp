@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_road_internal.h"
 #include "metro_cmd.h"
 #include "metro_rail_internal.h"
 #include "clear_map.h"
@@ -17,6 +18,7 @@
 #include "company_func.h"
 #include "pbs.h"
 #include "rail_cmd.h"
+#include "road_cmd.h"
 #include "gfx_func.h"
 #include "rail.h"
 #include "rail_map.h"
@@ -26,6 +28,10 @@
 #include "water_map.h"
 #include "tree_map.h"
 #include "road_map.h"
+#include "road.h"
+#include "slope_func.h"
+#include "newgrf_roadtype.h"
+#include "road_func.h"
 #include "rail_gui.h"
 #include "toolbar_gui.h"
 #include "tilearea_type.h"
@@ -59,8 +65,9 @@ void SetMetroView(bool underground)
 	if (_metro_view == underground) return;
 	_metro_view = underground;
 	MarkWholeScreenDirty();
-	/* The rail toolbar builds underground while the view is underground. */
+	/* The rail, road and tram toolbars build underground while the view is underground. */
 	InvalidateWindowData(WindowClass::BuildToolbar, TransportType::Rail);
+	InvalidateWindowData(WindowClass::BuildToolbar, TransportType::Road);
 }
 
 /** Sprite for one track piece without ground, as used for junctions and reservation overlays. */
@@ -272,6 +279,49 @@ static void DrawMetroPortalOutline()
 	DrawGroundSpriteAt(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE, 0, 0, 7);
 }
 
+/** The road and tram types of a cell, as type infos, or nullptr where there is none. */
+static std::pair<const RoadTypeInfo *, const RoadTypeInfo *> GetMetroRoadTypeInfos(const MetroRoadCell &cell)
+{
+	RoadType road = cell.GetType(RoadTramType::Road);
+	RoadType tram = cell.GetType(RoadTramType::Tram);
+	return {road == INVALID_ROADTYPE ? nullptr : GetRoadTypeInfo(road), tram == INVALID_ROADTYPE ? nullptr : GetRoadTypeInfo(tram)};
+}
+
+/** Draw the overhead wires of the road and tram types of an underground cell that have them. */
+static void DrawMetroRoadCatenary(const TileInfo *ti, const MetroRoadCell &cell)
+{
+	for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
+		RoadType type = cell.GetType(rtt);
+		if (type != INVALID_ROADTYPE && HasRoadCatenaryDrawn(type)) DrawRoadTypeCatenaryPieces(ti, type, cell.GetBits(rtt), cell.owner);
+	}
+}
+
+/** Draw an underground road or tram cell: its road on the tunnel bed, or a drive-through stop. */
+static void DrawMetroRoadCell(TileInfo *ti, const MetroRoadCell &cell)
+{
+	/* Road sprites are resolved without a map tile: nothing on the surface tile describes this road. */
+	TileInfo road_ti = *ti;
+	road_ti.tile = INVALID_TILE;
+	road_ti.tileh = SLOPE_FLAT;
+	auto [road_rti, tram_rti] = GetMetroRoadTypeInfos(cell);
+
+	if (cell.station != StationID::Invalid()) {
+		const Axis axis = cell.AllBits() == ROAD_Y ? Axis::Y : Axis::X;
+		const DrawTileSprites *layout = GetStationTileLayout(cell.stop_type == RoadStopType::Bus ? StationType::Bus : StationType::Truck,
+				GFX_TRUCK_BUS_DRIVETHROUGH_OFFSET + to_underlying(axis));
+		DrawGroundSprite(layout->ground.sprite, PAL_NONE);
+		const uint offset = axis == Axis::X ? 1 : 0;
+		DrawRoadOverlays(&road_ti, PAL_NONE, road_rti, tram_rti, offset, offset);
+		DrawMetroRoadCatenary(&road_ti, cell);
+		DrawRailTileSeq(ti, layout, TransparencyOption::Buildings, 0, 0, GetCompanyPalette(cell.owner));
+		return;
+	}
+
+	DrawRoadGroundSprites(&road_ti, cell.GetBits(RoadTramType::Road), cell.GetBits(RoadTramType::Tram), road_rti, tram_rti, Roadside::Barren, false);
+	DrawMetroRoadCatenary(&road_ti, cell);
+	if (cell.downhill != DiagDirection::Invalid) DrawMetroPortalOutline();
+}
+
 /**
  * Draw a tile of the underground view. The surface shows through dimmed, in its own colours and
  * with its roads and rails, while the metro is drawn at full brightness on a lit tunnel bed.
@@ -283,6 +333,17 @@ void DrawMetroViewTile(TileInfo *ti)
 	const MetroPortal *portal = GetMetroPortalAt(tile);
 
 	if (cell == nullptr && portal == nullptr) {
+		if (const MetroRoadCell *road = GetMetroRoadCell(tile); road != nullptr) {
+			DrawMetroRoadCell(ti, *road);
+			return;
+		}
+		if (IsMetroRoadPortal(tile)) {
+			/* The surface road that leads into a portal, marked so portals are easy to find. */
+			DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
+			DrawMetroViewSurfaceGuides(tile);
+			DrawMetroPortalOutline();
+			return;
+		}
 		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
 		DrawMetroViewSurfaceGuides(tile);
 		/* Looking up through the ground: dim everything that is on the surface, twice, so surface
@@ -324,14 +385,60 @@ void DrawMetroViewTile(TileInfo *ti)
 }
 
 /** Draw the descending cutting of a portal ramp on the surface. */
+/** Draw the entrance of an underground road portal on the hillside, like a road tunnel entrance. */
+static void DrawMetroRoadSurfaceTile(const TileInfo *ti, const MetroRoadCell &cell, const DiagDirectionIndexArray<SpriteBounds> &roof_bounds,
+		const DiagDirectionIndexArray<SpriteBounds> &rear_sep, const DiagDirectionIndexArray<SpriteBounds> &front_sep)
+{
+	static constexpr DiagDirectionIndexArray<SpriteBounds> catenary_bounds{{{
+		{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {0, -1, -BB_Z_SEPARATOR}}, // NE
+		{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {-1, 0, -BB_Z_SEPARATOR}}, // SE
+		{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {0, -1, -BB_Z_SEPARATOR}}, // SW
+		{{1, 0, BB_Z_SEPARATOR}, {TILE_SIZE - 1, TILE_SIZE, 1}, {-1, 0, -BB_Z_SEPARATOR}}, // NW
+	}}};
+
+	const DiagDirection direction = cell.downhill;
+	SpriteID image = SPR_TUNNEL_ENTRY_REAR_ROAD;
+	if (IsTileType(ti->tile, TileType::Clear) && (IsSnowTile(ti->tile) || IsClearGround(ti->tile, ClearGround::Desert))) image += 32;
+	image += to_underlying(direction) * 2;
+	DrawGroundSprite(image, PAL_NONE);
+
+	TileInfo road_ti = *ti;
+	road_ti.tile = INVALID_TILE;
+	auto [road_rti, tram_rti] = GetMetroRoadTypeInfos(cell);
+	const uint sprite_offset = DiagDirToAxis(direction) == Axis::X ? 1 : 0;
+	DrawRoadOverlays(&road_ti, PAL_NONE, road_rti, tram_rti, sprite_offset, sprite_offset);
+
+	/* Wires into the mouth, combined with the roof as for a road tunnel. */
+	SpriteID catenary = 0;
+	for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
+		RoadType type = cell.GetType(rtt);
+		if (catenary == 0 && type != INVALID_ROADTYPE && HasRoadCatenaryDrawn(type)) {
+			catenary = GetCustomRoadSprite(GetRoadTypeInfo(type), INVALID_TILE, RoadSpriteType::CatenaryFront);
+			catenary = catenary == 0 ? SPR_TRAMWAY_TUNNEL_WIRES : catenary + NUM_SLOPES;
+		}
+	}
+	if (catenary != 0) {
+		StartSpriteCombine();
+		AddSortableSpriteToDraw(catenary + to_underlying(direction), PAL_NONE, *ti, catenary_bounds[direction], IsTransparencySet(TransparencyOption::Catenary));
+		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+		EndSpriteCombine();
+	} else {
+		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
+	}
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, rear_sep[direction]);
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, front_sep[direction]);
+}
+
 void DrawMetroSurfaceTile(const TileInfo *ti)
 {
 	const MetroCell *cell = GetMetroCell(ti->tile);
-	if (cell == nullptr || cell->downhill == DiagDirection::Invalid) return;
+	const MetroRoadCell *road_cell = cell == nullptr ? GetMetroRoadCell(ti->tile) : nullptr;
+	if (road_cell != nullptr && road_cell->surface_portal == INVALID_TILE) return;
+	if (road_cell == nullptr && (cell == nullptr || cell->downhill == DiagDirection::Invalid)) return;
 
 	/* Trains leave the surface at the uphill edge of the first ramp cell, so that cell is drawn as an
 	 * ordinary rail tunnel entrance leading the way the ramp descends. */
-	if (cell->surface_portal == INVALID_TILE) return;
+	if (cell != nullptr && cell->surface_portal == INVALID_TILE) return;
 
 	static constexpr DiagDirectionIndexArray<SpriteBounds> roof_bounds{{{
 		{{0, 1, BB_Z_SEPARATOR}, {TILE_SIZE, TILE_SIZE - 1, 1}, {TILE_SIZE - 1, TILE_SIZE - 2, -BB_Z_SEPARATOR}}, // NE
@@ -351,6 +458,11 @@ void DrawMetroSurfaceTile(const TileInfo *ti)
 		{{0, TILE_SIZE - 1, 0}, {TILE_SIZE, 1, TILE_HEIGHT}, {}}, // SW
 		{{TILE_SIZE - 1, 0, 0}, {1, TILE_SIZE, TILE_HEIGHT}, {}}, // NW
 	}}};
+
+	if (road_cell != nullptr) {
+		DrawMetroRoadSurfaceTile(ti, *road_cell, roof_bounds, rear_sep, front_sep);
+		return;
+	}
 
 	const DiagDirection direction = cell->downhill;
 	const RailTypeInfo *rti = GetRailTypeInfo(cell->railtype);
@@ -381,19 +493,26 @@ extern const DiagDirectionIndexArray<uint8_t> _tunnel_visibility_frame;
 
 bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 {
-	if (!HasMetroRail()) return false;
-	if (v->type != VehicleType::Train) return _metro_view;
+	if (!HasMetroRail() && !HasMetroRoad()) return false;
+	if (v->type != VehicleType::Train && v->type != VehicleType::Road) return _metro_view;
 
-	const Train *t = Train::From(v);
-	if (_metro_view) return t->rail_layer != RailLayer::Underground;
-	if (t->rail_layer != RailLayer::Underground) return false;
+	const bool underground = IsVehicleUnderground(v);
+	if (_metro_view) return !underground;
+	if (!underground) return false;
 
-	/* On the surface, show the part of a train that is still in the mouth of the tunnel entrance,
-	 * using the same point as an ordinary tunnel for where a train vanishes into the hill. */
-	const MetroCell *cell = GetMetroCell(t->tile);
-	if (cell == nullptr || cell->surface_portal == INVALID_TILE) return true;
-	const DiagDirection dir = cell->downhill;
-	const uint pos = (DiagDirToAxis(dir) == Axis::X ? t->x_pos : t->y_pos) & TILE_UNIT_MASK;
+	/* On the surface, show the part of a vehicle that is still in the mouth of the tunnel entrance,
+	 * using the same point as an ordinary tunnel for where a vehicle vanishes into the hill. */
+	DiagDirection dir;
+	if (v->type == VehicleType::Train) {
+		const MetroCell *cell = GetMetroCell(v->tile);
+		if (cell == nullptr || cell->surface_portal == INVALID_TILE) return true;
+		dir = cell->downhill;
+	} else {
+		const MetroRoadCell *cell = GetMetroRoadCell(v->tile);
+		if (cell == nullptr || cell->surface_portal == INVALID_TILE) return true;
+		dir = cell->downhill;
+	}
+	const uint pos = (DiagDirToAxis(dir) == Axis::X ? v->x_pos : v->y_pos) & TILE_UNIT_MASK;
 	const uint depth = (dir == DiagDirection::NE || dir == DiagDirection::NW) ? TILE_SIZE - 1 - pos : pos;
 	return depth >= _tunnel_visibility_frame[dir];
 }
@@ -521,6 +640,107 @@ void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool r
  * Open the rail toolbar with underground construction switched on.
  * @return The toolbar, or nullptr when the local player has no company.
  */
+/* Underground construction with the road and tram toolbars; again every click posts self-contained commands. */
+
+void PlaceMetroRoad(TileIndex start, TileIndex end, RoadType roadtype, Axis axis, bool start_half, bool end_half, bool remove)
+{
+	const RoadTypeInfo *rti = GetRoadTypeInfo(roadtype);
+	if (!IsValidAxis(axis)) axis = TileX(start) == TileX(end) && TileY(start) != TileY(end) ? Axis::Y : Axis::X;
+	if (remove) {
+		Command<Commands::RemoveMetroRoadLong>::Post(rti->strings.err_remove_road, CcPlaySound_CONSTRUCTION_OTHER, end, start, roadtype, axis, start_half, end_half);
+	} else {
+		Command<Commands::BuildMetroRoadLong>::Post(rti->strings.err_build_road, CcPlaySound_CONSTRUCTION_OTHER, end, start, roadtype, axis, start_half, end_half);
+	}
+}
+
+/** Remove whatever underground road there is on a tile: its portal, its stop, or its road and tramway. */
+static void RemoveMetroRoadAt(TileIndex tile)
+{
+	if (IsMetroRoadPortal(tile)) {
+		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, tile);
+		return;
+	}
+	const MetroRoadCell *cell = GetMetroRoadCell(tile);
+	if (cell == nullptr) return;
+	if (cell->surface_portal != INVALID_TILE) {
+		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, cell->surface_portal);
+		return;
+	}
+	if (cell->station != StationID::Invalid()) {
+		Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_OTHER, tile);
+		return;
+	}
+	for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
+		if (cell->GetBits(rtt).Any()) {
+			Command<Commands::RemoveMetroRoad>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, tile, rtt, cell->GetBits(rtt));
+		}
+	}
+}
+
+void PlaceMetroRoadDemolish(TileIndex start, TileIndex end)
+{
+	for (TileIndex tile : TileArea(start, end)) RemoveMetroRoadAt(tile);
+}
+
+void PlaceMetroRoadPortal(TileIndex tile, RoadType roadtype, bool remove)
+{
+	if (remove) {
+		const MetroRoadCell *cell = GetMetroRoadCell(tile);
+		if (cell != nullptr && cell->downhill != DiagDirection::Invalid) {
+			/* Any cell of a ramp finds its portal by walking up the grade. */
+			TileIndex head = tile;
+			while (GetMetroRoadCell(head) != nullptr && GetMetroRoadCell(head)->surface_portal == INVALID_TILE) {
+				head = AddTileIndexDiffCWrap(head, TileIndexDiffCByDiagDir(ReverseDiagDir(cell->downhill)));
+			}
+			if (GetMetroRoadCell(head) != nullptr) tile = GetMetroRoadCell(head)->surface_portal;
+		}
+		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, tile);
+		return;
+	}
+	if (!IsNormalRoadTile(tile)) {
+		Command<Commands::BuildMetroRoadPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, tile, DiagDirection::NE);
+		return;
+	}
+	/* A half piece left by a drag up to the hillside counts too: the portal completes it. */
+	RoadBits bits = GetAllRoadBits(tile);
+	Axis axis = (bits & ROAD_Y).Any() && (bits & ROAD_X).None() ? Axis::Y : Axis::X;
+	(void)roadtype;
+	DiagDirection first = axis == Axis::X ? DiagDirection::SW : DiagDirection::SE;
+	DiagDirection chosen = first;
+	if (Command<Commands::BuildMetroRoadPortal>::Do({}, tile, first).Failed() && Command<Commands::BuildMetroRoadPortal>::Do({}, tile, ReverseDiagDir(first)).Succeeded()) {
+		chosen = ReverseDiagDir(first);
+	}
+	Command<Commands::BuildMetroRoadPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcPlaySound_CONSTRUCTION_OTHER, tile, chosen);
+}
+
+void PlaceMetroRoadStop(TileIndex start, TileIndex end, RoadType roadtype, RoadStopType stop_type, bool remove)
+{
+	const RoadTypeInfo *rti = GetRoadTypeInfo(roadtype);
+	if (remove) {
+		for (TileIndex tile : TileArea(start, end)) {
+			if (GetMetroRoadStopAt(tile) != StationID::Invalid()) {
+				Command<Commands::RemoveMetroRoadStop>::Post(rti->strings.err_remove_station[stop_type], CcPlaySound_CONSTRUCTION_OTHER, tile);
+				return;
+			}
+		}
+		return;
+	}
+	TileArea area(start, end);
+	Axis axis = area.w >= area.h ? Axis::X : Axis::Y;
+	if (area.w == 1 && area.h == 1) {
+		/* A single tile takes the direction of the road already there. */
+		const MetroRoadCell *cell = GetMetroRoadCell(area.tile);
+		if (cell != nullptr && cell->AllBits() == ROAD_Y) axis = Axis::Y;
+	}
+	const uint8_t length = static_cast<uint8_t>(std::min<uint>(axis == Axis::X ? area.w : area.h, UINT8_MAX));
+	Command<Commands::BuildMetroRoadStop>::Post(rti->strings.err_build_station[stop_type], CcPlaySound_CONSTRUCTION_OTHER, area.tile, roadtype, stop_type, axis, length);
+}
+
+void PlaceMetroConvertRoad(TileIndex start, TileIndex end, RoadType roadtype, bool diagonal)
+{
+	Command<Commands::ConvertMetroRoad>::Post(GetRoadTypeInfo(roadtype)->strings.err_convert_road, CcPlaySound_CONSTRUCTION_OTHER, end, start, roadtype, diagonal);
+}
+
 Window *ShowMetroToolbar()
 {
 	if (!Company::IsValidID(_local_company)) return nullptr;

@@ -16,6 +16,8 @@
 #include "track_type.h"
 #include "signal_type.h"
 #include "rail_type.h"
+#include "road_type.h"
+#include "station_type.h"
 #include "cargo_type.h"
 #include "engine_type.h"
 #include "network/network_type.h"
@@ -39,6 +41,16 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType 
 CommandCost CmdConvertMetroRail(DoCommandFlags flags, TileIndex tile, TileIndex area_start, RailType totype, bool diagonal);
 CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail);
 
+CommandCost CmdBuildMetroRoad(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadBits bits);
+CommandCost CmdRemoveMetroRoad(DoCommandFlags flags, TileIndex tile, RoadTramType rtt, RoadBits bits);
+CommandCost CmdBuildMetroRoadLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, RoadType roadtype, Axis axis, bool start_half, bool end_half);
+CommandCost CmdRemoveMetroRoadLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, RoadType roadtype, Axis axis, bool start_half, bool end_half);
+CommandCost CmdBuildMetroRoadPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction);
+CommandCost CmdRemoveMetroRoadPortal(DoCommandFlags flags, TileIndex tile);
+CommandCost CmdConvertMetroRoad(DoCommandFlags flags, TileIndex tile, TileIndex area_start, RoadType totype, bool diagonal);
+CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length);
+CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex tile);
+
 DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrack, CmdRemoveMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroPortal, CmdBuildMetroPortal, CommandFlags{}, CommandType::LandscapeConstruction)
@@ -53,11 +65,20 @@ DEF_CMD_TRAIT(Commands::RemoveMetroSignalLong, CmdRemoveMetroSignalTrack, Comman
 DEF_CMD_TRAIT(Commands::ConvertMetroRail, CmdConvertMetroRail, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::BuildMetroTrackLong, CmdBuildMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrackLong, CmdRemoveMetroTrackLong, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroRoad, CmdBuildMetroRoad, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroRoad, CmdRemoveMetroRoad, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroRoadLong, CmdBuildMetroRoadLong, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroRoadLong, CmdRemoveMetroRoadLong, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroRoadPortal, CmdBuildMetroRoadPortal, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroRoadPortal, CmdRemoveMetroRoadPortal, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::ConvertMetroRoad, CmdConvertMetroRoad, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::BuildMetroRoadStop, CmdBuildMetroRoadStop, CommandFlags{}, CommandType::LandscapeConstruction)
+DEF_CMD_TRAIT(Commands::RemoveMetroRoadStop, CmdRemoveMetroRoadStop, CommandFlags{}, CommandType::LandscapeConstruction)
 
 void CcMetroConsole(Commands cmd, const CommandCost &result, TileIndex tile);
 void CcMetroDemoStep(Commands cmd, const CommandCost &result, TileIndex tile);
 void CcMetroDemoTrain(Commands, const CommandCost &result, VehicleID, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID);
 void CcMetroDemoWagon(Commands, const CommandCost &result, VehicleID new_veh_id, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID);
-bool BuildMetroDemoLine(std::optional<TileIndex> origin);
+bool BuildMetroDemoLine(std::optional<TileIndex> origin, RoadType roadtype = INVALID_ROADTYPE);
 
 #endif /* METRO_CMD_H */

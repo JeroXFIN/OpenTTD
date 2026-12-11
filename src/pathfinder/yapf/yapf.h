@@ -88,6 +88,17 @@ std::vector<LayeredRailTrack> YapfFindLayeredSignalPath(const Train *train, Rail
 FindDepotData YapfRoadVehicleFindNearestDepot(const RoadVehicle *v, int max_penalty);
 
 /**
+ * Choose a trackdir for a road vehicle with a route search over the surface and underground road layers.
+ * @param v The road vehicle.
+ * @param location The tile and layer the vehicle is about to enter.
+ * @param trackdirs The trackdirs available there.
+ * @param[out] choice The chosen trackdir.
+ * @param[out] path_found Whether a route to the destination was found.
+ * @return True when the choice should be used: the route passes underground or starts there.
+ */
+bool YapfRoadVehicleChooseLayeredTrack(const RoadVehicle *v, RailLocation location, TrackdirBits trackdirs, Trackdir &choice, bool &path_found);
+
+/**
  * Used when user sends train to the nearest depot or if train needs servicing using YAPF.
  * @param v            train that needs to go to some depot
  * @param max_distance max distance (int pathfinder penalty) from the current train position

@@ -10,6 +10,10 @@
 #include "stdafx.h"
 #include "metro_cmd.h"
 #include "metro_rail.h"
+#include "metro_road.h"
+#include "road.h"
+#include "road_cmd.h"
+#include "roadveh.h"
 #include "cargotype.h"
 #include "clear_map.h"
 #include "command_func.h"
@@ -73,7 +77,14 @@ bool CanPlaceDemo(TileIndex origin)
 	}
 	for (uint dx = DEMO_PORTAL + 1; dx <= DEMO_END; ++dx) {
 		TileIndex tile = TileXY(x + dx, y);
-		if (HasMetroTrack(tile) || IsWaterTile(tile) || HasTileWaterGround(tile)) return false;
+		if (HasMetroTrack(tile) || HasMetroRoadCell(tile) || IsWaterTile(tile) || HasTileWaterGround(tile)) return false;
+	}
+	/* Keep clear of another underground line: levelling the ground would flatten its hillside. */
+	for (uint dx = 0; dx <= DEMO_END; ++dx) {
+		for (int dy = -1; dy <= 2; ++dy) {
+			TileIndex tile = TileXY(x + dx, y + dy);
+			if (HasMetroTrack(tile) || HasMetroRoadCell(tile) || IsMetroPortalFootprint(tile)) return false;
+		}
 	}
 	return true;
 }
@@ -121,11 +132,31 @@ EngineID FindDemoEngine(bool wagon)
 	return best;
 }
 
+/** The fastest passenger road vehicle or tram for a road type that the local company can buy. */
+EngineID FindDemoRoadEngine(RoadType roadtype)
+{
+	const CargoType passengers = GetCargoTypeByLabel(CT_PASSENGERS);
+	EngineID best = EngineID::Invalid();
+	uint best_speed = 0;
+	for (const Engine *engine : Engine::IterateType(VehicleType::Road)) {
+		const RoadVehicleInfo &info = engine->VehInfo<RoadVehicleInfo>();
+		if (!HasPowerOnRoad(info.roadtype, roadtype)) continue;
+		if (!IsEngineBuildable(engine->index, VehicleType::Road, _local_company)) continue;
+		if (engine->GetDefaultCargoType() != passengers) continue;
+		if (best == EngineID::Invalid() || engine->GetDisplayMaxSpeed() > best_speed) {
+			best = engine->index;
+			best_speed = engine->GetDisplayMaxSpeed();
+		}
+	}
+	return best;
+}
+
 /** Progress of the demo line being built by this client. */
 struct DemoProgress {
 	TileIndex depot = INVALID_TILE;
 	uint ramp_length = 0;
 	uint step = 0;
+	RoadType roadtype = INVALID_ROADTYPE; ///< Road type of a road demo, or invalid for a metro rail demo.
 };
 DemoProgress _demo;
 
@@ -160,24 +191,59 @@ static void PostDemoStep()
 			sent = Command<Commands::TerraformLand>::Post(STR_ERROR_CAN_T_RAISE_LAND_HERE, CcMetroDemoStep, at(DEMO_PORTAL + 2), SLOPE_NE, true);
 			break;
 		case 3:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				sent = Command<Commands::BuildRoadDepot>::Post(STR_ERROR_CAN_T_BUILD_ROAD_DEPOT, CcMetroDemoStep, depot, _demo.roadtype, DiagDirection::SW);
+				break;
+			}
 			sent = Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcMetroDemoStep, depot, RAILTYPE_RAIL, DiagDirection::SW);
 			break;
 		case 4:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				/* Full road on both end tiles: the depot needs the near half and the portal head needs both. */
+				sent = Command<Commands::BuildRoadLong>::Post(STR_ERROR_CAN_T_BUILD_ROAD_HERE, CcMetroDemoStep, at(DEMO_PORTAL), at(1), _demo.roadtype, Axis::X, DisallowedRoadDirections{}, false, true, false);
+				break;
+			}
 			sent = Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_PORTAL), at(1), RAILTYPE_RAIL, Track::X, false, false);
 			break;
 		case 5:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				sent = Command<Commands::BuildMetroRoadPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
+				break;
+			}
 			sent = Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
 			break;
 		case 6:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				/* Start on the bottom of the ramp, so the new road joins it. */
+				sent = Command<Commands::BuildMetroRoadLong>::Post(STR_ERROR_CAN_T_BUILD_ROAD_HERE, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), _demo.roadtype, Axis::X, false, true);
+				break;
+			}
 			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), RAILTYPE_RAIL, Track::X);
 			break;
 		case 7:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_A), _demo.roadtype, RoadStopType::Bus, Axis::X, 2);
+				break;
+			}
 			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), RAILTYPE_RAIL, Axis::X, DEMO_STATION_A_LENGTH);
 			break;
 		case 8:
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_B), _demo.roadtype, RoadStopType::Bus, Axis::X, 2);
+				break;
+			}
 			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), RAILTYPE_RAIL, Axis::X, DEMO_STATION_B_LENGTH);
 			break;
 		case 9: {
+			if (_demo.roadtype != INVALID_ROADTYPE) {
+				EngineID engine = FindDemoRoadEngine(_demo.roadtype);
+				if (engine == EngineID::Invalid()) {
+					IConsolePrint(CC_WARNING, "No passenger road vehicle for this road type is available yet, so the road has no vehicle.");
+					break;
+				}
+				Command<Commands::BuildVehicle>::Post(STR_ERROR_CAN_T_BUY_ROAD_VEHICLE, CcMetroDemoTrain, depot, engine, true, INVALID_CARGO, ClientID::Invalid);
+				break;
+			}
 			EngineID engine = FindDemoEngine(false);
 			if (engine == EngineID::Invalid()) {
 				IConsolePrint(CC_WARNING, "No standard rail locomotive is available yet, so the line has no train.");
@@ -233,6 +299,11 @@ void CcMetroConsole(Commands cmd, const CommandCost &result, TileIndex tile)
 void CcMetroDemoTrain(Commands, const CommandCost &result, VehicleID, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID)
 {
 	if (result.Failed()) return;
+	if (_demo.roadtype != INVALID_ROADTYPE) {
+		/* A road vehicle needs no carriage. */
+		CcMetroDemoWagon(Commands::BuildVehicle, CMD_ERROR, VehicleID::Invalid(), 0, 0, {}, depot, EngineID::Invalid(), true, INVALID_CARGO, ClientID::Invalid);
+		return;
+	}
 	EngineID wagon = FindDemoEngine(true);
 	if (wagon == EngineID::Invalid()) {
 		IConsolePrint(CC_WARNING, "No passenger carriage is available; the demo train runs without one.");
@@ -248,6 +319,29 @@ void CcMetroDemoTrain(Commands, const CommandCost &result, VehicleID, uint, uint
  */
 void CcMetroDemoWagon(Commands, const CommandCost &result, VehicleID new_veh_id, uint, uint16_t, CargoArray, TileIndex depot, EngineID, bool, CargoType, ClientID)
 {
+	if (_demo.roadtype != INVALID_ROADTYPE) {
+		const RoadVehicle *bus = nullptr;
+		for (const Vehicle *v : VehiclesOnTile(depot)) {
+			if (v->type != VehicleType::Road || v->owner != _local_company) continue;
+			const RoadVehicle *rv = RoadVehicle::From(v);
+			if (!rv->IsFrontEngine() || !rv->IsStoppedInDepot() || rv->GetNumOrders() != 0) continue;
+			if (bus == nullptr || rv->index < bus->index) bus = rv;
+		}
+		if (bus == nullptr) return;
+		for (uint offset : {DEMO_STATION_B, DEMO_STATION_A}) {
+			StationID station = GetMetroRoadStopAt(TileAddXY(depot, offset, 0));
+			if (station == StationID::Invalid()) continue;
+			Order order;
+			order.MakeGoToStation(station);
+			order.SetNonStopType(OrderNonStopFlag::NonStop);
+			order.SetStopLocation(OrderStopLocation::FarEnd);
+			Command<Commands::InsertOrder>::Post(STR_ERROR_CAN_T_INSERT_NEW_ORDER, depot, bus->index, 0, order);
+		}
+		Command<Commands::StartStopVehicle>::Post(STR_ERROR_CAN_T_STOP_START_ROAD_VEHICLE, depot, bus->index, false);
+		IConsolePrint(CC_INFO, "Demo underground {} {} is on its way.", RoadTypeIsTram(_demo.roadtype) ? "tram" : "bus", bus->unitnumber);
+		return;
+	}
+
 	const Train *locomotive = nullptr;
 	for (const Vehicle *v : VehiclesOnTile(depot)) {
 		if (v->type != VehicleType::Train || v->owner != _local_company) continue;
@@ -279,7 +373,7 @@ void CcMetroDemoWagon(Commands, const CommandCost &result, VehicleID new_veh_id,
  * @param origin Depot tile, or nullopt to search next to a town.
  * @return Whether construction was started.
  */
-bool BuildMetroDemoLine(std::optional<TileIndex> origin)
+bool BuildMetroDemoLine(std::optional<TileIndex> origin, RoadType roadtype)
 {
 	if (!Company::IsValidID(_local_company)) {
 		IConsolePrint(CC_ERROR, "Join a company before building a metro line.");
@@ -298,11 +392,12 @@ bool BuildMetroDemoLine(std::optional<TileIndex> origin)
 	const TileIndex depot = *origin;
 	const uint x = TileX(depot);
 	const uint y = TileY(depot);
-	IConsolePrint(CC_INFO, "Building a demo metro line from tile {} x {} towards the south-west. Use 'scrollto {} {}' to look at it.", x, y, x, y);
+	IConsolePrint(CC_INFO, "Building a demo underground {} from tile {} x {} towards the south-west. Use 'scrollto {} {}' to look at it.",
+			roadtype == INVALID_ROADTYPE ? "metro line" : RoadTypeIsTram(roadtype) ? "tramway" : "road", x, y, x, y);
 
 	/* In multiplayer every command is tested against the current map before it is sent, so each
 	 * step is sent only once the step it depends on has been executed. */
-	_demo = {depot, TileHeight(depot) + 1, 0};
+	_demo = {depot, TileHeight(depot) + 1, 0, roadtype};
 	PostDemoStep();
 	return true;
 }

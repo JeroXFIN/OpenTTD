@@ -41,6 +41,7 @@
 #include "company_gui.h"
 #include "road_func.h"
 #include "road_cmd.h"
+#include "metro_road.h"
 #include "landscape_cmd.h"
 #include "rail_cmd.h"
 
@@ -319,6 +320,7 @@ CommandCost CheckAllowRemoveRoad(TileIndex tile, RoadBits remove, Owner owner, R
 static CommandCost RemoveRoad(TileIndex tile, DoCommandFlags flags, RoadBits pieces, RoadTramType rtt, bool town_check)
 {
 	assert(pieces.Any());
+	if (IsMetroRoadPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 
 	RoadType existing_rt = MayHaveRoad(tile) ? GetRoadType(tile, rtt) : INVALID_ROADTYPE;
 	/* The tile doesn't have the given road type */
@@ -611,6 +613,8 @@ CommandCost CmdBuildRoad(DoCommandFlags flags, TileIndex tile, RoadBits pieces, 
 	/* Road pieces are max 4 bitset values (NE, NW, SE, SW) and town can only be non-zero
 	 * if a non-company is building the road */
 	if ((Company::IsValidID(company) && town_id != TownID::Invalid()) || (company == OWNER_TOWN && !Town::IsValidID(town_id)) || (company == OWNER_DEITY && town_id != TownID::Invalid())) return CMD_ERROR;
+	/* The road at the top of an underground road portal must stay as it is. */
+	if (IsMetroRoadPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	if (company != OWNER_TOWN) {
 		const Town *town = CalcClosestTownFromTile(tile);
 		town_id = (town != nullptr) ? town->index : TownID::Invalid();
@@ -1399,6 +1403,18 @@ void DrawRoadTypeCatenary(const TileInfo *ti, RoadType rt, RoadBits rb)
 		if (rb_new.Count() >= 2) rb = rb_new;
 	}
 
+	DrawRoadTypeCatenaryPieces(ti, rt, rb, GetRoadOwner(ti->tile, GetRoadTramType(rt)));
+}
+
+/**
+ * Draw the catenary of one road type over some road pieces, without looking at the tile's map contents.
+ * @param ti Where to draw; the tile is only passed to NewGRF sprite resolution.
+ * @param rt The road type.
+ * @param rb The road pieces.
+ * @param owner Owner, for the colour of the poles.
+ */
+void DrawRoadTypeCatenaryPieces(const TileInfo *ti, RoadType rt, RoadBits rb, Owner owner)
+{
 	const RoadTypeInfo *rti = GetRoadTypeInfo(rt);
 	SpriteID front = GetCustomRoadSprite(rti, ti->tile, RoadSpriteType::CatenaryFront);
 	SpriteID back = GetCustomRoadSprite(rti, ti->tile, RoadSpriteType::CatenaryRear);
@@ -1416,7 +1432,6 @@ void DrawRoadTypeCatenary(const TileInfo *ti, RoadType rt, RoadBits rb)
 
 	/* Catenary uses 1st company colour to help identify owner.
 	 * For tiles with OWNER_TOWN or OWNER_NONE, recolour CC to grey as a neutral colour. */
-	Owner owner = GetRoadOwner(ti->tile, GetRoadTramType(rt));
 	PaletteID pal = (owner == OWNER_NONE || owner == OWNER_TOWN ? GetColourPalette(Colours::Grey) : GetCompanyPalette(owner));
 	uint8_t z_wires = (ti->tileh == SLOPE_FLAT ? 0 : TILE_HEIGHT) + BB_HEIGHT_UNDER_BRIDGE;
 	if (back != 0) {

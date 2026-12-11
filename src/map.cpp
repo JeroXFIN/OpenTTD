@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_rail.h"
+#include "metro_road.h"
 #include "debug.h"
 #include "water_map.h"
 #include "error_func.h"
@@ -46,6 +47,7 @@
 	}
 
 	ResetMetroRail();
+	ResetMetroRoad();
 
 	Debug(Facility::Map, Severity::Error, "Allocating map of size {}x{}", size_x, size_y);
 

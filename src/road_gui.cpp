@@ -27,6 +27,7 @@
 #include "company_base.h"
 #include "hotkeys.h"
 #include "road_gui.h"
+#include "metro_gui.h"
 #include "toolbar_gui.h"
 #include "zoom_func.h"
 #include "dropdown_type.h"
@@ -348,6 +349,43 @@ static bool RoadToolbar_CtrlChanged(Window *w)
 struct BuildRoadToolbarWindow : Window {
 	RoadType roadtype = INVALID_ROADTYPE; ///< Road type to build.
 	WidgetID last_started_action = INVALID_WIDGET; ///< Last started user action.
+	bool underground = false; ///< Whether the tools currently build underground road.
+
+	/** Tools that only make sense on the surface, disabled while building underground. */
+	static inline const std::initializer_list<WidgetID> surface_only_widgets = {
+		WID_ROT_DEPOT, WID_ROT_BUILD_WAYPOINT, WID_ROT_ONE_WAY, WID_ROT_BUILD_BRIDGE,
+	};
+
+	/** Whether this toolbar has the underground toggle; the scenario editor's has not. */
+	bool HasUndergroundToggle() const
+	{
+		return this->GetWidget<NWidgetBase>(WID_ROT_METRO) != nullptr;
+	}
+
+	/**
+	 * Follow the underground view: while it is on, the road, demolish, stop, tunnel and convert
+	 * tools build underground road and tramway, and the surface-only tools are disabled.
+	 */
+	void UpdateUndergroundMode()
+	{
+		if (!this->HasUndergroundToggle()) return;
+		bool underground = IsMetroViewActive();
+		if (this->underground != underground) {
+			this->underground = underground;
+			/* The tools change behaviour, so stop the current one. */
+			if (_thd.GetCallbackWnd() == this) ResetObjectToPlace();
+			CloseWindowById(WindowClass::BuildBusStation, TransportType::Road);
+			CloseWindowById(WindowClass::BuildTruckStation, TransportType::Road);
+			CloseWindowById(WindowClass::BuildDepot, TransportType::Road);
+			CloseWindowById(WindowClass::BuildWaypoint, TransportType::Road);
+			CloseWindowById(WindowClass::JoinStation, 0);
+		}
+		this->SetWidgetLoweredState(WID_ROT_METRO, underground);
+		if (underground) {
+			for (const WidgetID widget : surface_only_widgets) this->DisableWidget(widget);
+		}
+		this->SetDirty();
+	}
 
 	BuildRoadToolbarWindow(WindowDesc &desc, WindowNumber window_number) : Window(desc), roadtype(_cur_roadtype)
 	{
@@ -368,6 +406,7 @@ struct BuildRoadToolbarWindow : Window {
 	{
 		if (_game_mode == GameMode::Normal && (this->IsWidgetLowered(WID_ROT_BUS_STATION) || this->IsWidgetLowered(WID_ROT_TRUCK_STATION))) SetViewportCatchmentStation(nullptr, true);
 		if (_settings_client.gui.link_terraform_toolbar) CloseWindowById(WindowClass::ScenarioGenerateLandscape, 0, false);
+		if (this->HasUndergroundToggle()) SetMetroView(false);
 		this->Window::Close();
 	}
 
@@ -430,6 +469,8 @@ struct BuildRoadToolbarWindow : Window {
 				this->GetWidget<NWidgetCore>(WID_ROT_TRUCK_STATION)->SetToolTip(rtt == RoadTramType::Road ? STR_ROAD_TOOLBAR_TOOLTIP_BUILD_TRUCK_LOADING_BAY : STR_ROAD_TOOLBAR_TOOLTIP_BUILD_CARGO_TRAM_STATION);
 			}
 		}
+
+		this->UpdateUndergroundMode();
 	}
 
 	void OnInit() override
@@ -501,6 +542,7 @@ struct BuildRoadToolbarWindow : Window {
 			case WID_ROT_BUS_STATION:
 			case WID_ROT_TRUCK_STATION:
 			case WID_ROT_BUILD_WAYPOINT:
+			case WID_ROT_BUILD_TUNNEL: // Removes underground road portals.
 				if (RoadTypeIsRoad(this->roadtype)) this->DisableWidget(WID_ROT_ONE_WAY);
 				this->SetWidgetDisabledState(WID_ROT_REMOVE, !this->IsWidgetLowered(clicked_widget));
 				break;
@@ -577,6 +619,12 @@ struct BuildRoadToolbarWindow : Window {
 
 	void OnClick([[maybe_unused]] Point pt, WidgetID widget, [[maybe_unused]] int click_count) override
 	{
+		if (widget == WID_ROT_METRO) {
+			SetMetroView(!IsMetroViewActive());
+			SndClickBeep();
+			return;
+		}
+
 		bool started;
 		_remove_button_clicked = false;
 		_one_way_button_clicked = false;
@@ -600,13 +648,14 @@ struct BuildRoadToolbarWindow : Window {
 				break;
 
 			case WID_ROT_BUS_STATION:
-				if (started) {
+				/* Underground stops are always drive-through and dragged, so there is nothing to pick. */
+				if (started && !this->underground) {
 					ShowRVStationPicker(this, RoadStopType::Bus);
 				}
 				break;
 
 			case WID_ROT_TRUCK_STATION:
-				if (started) {
+				if (started && !this->underground) {
 					ShowRVStationPicker(this, RoadStopType::Truck);
 				}
 				break;
@@ -704,11 +753,21 @@ struct BuildRoadToolbarWindow : Window {
 				break;
 
 			case WID_ROT_BUS_STATION:
-				PlaceRoad_BusStation(tile);
+				if (this->underground) {
+					VpStartPlaceSizing(tile, VPM_X_OR_Y, _remove_button_clicked ? DDSP_REMOVE_BUSSTOP : DDSP_BUILD_BUSSTOP);
+					VpSetPlaceSizingLimit(_settings_game.station.station_spread);
+				} else {
+					PlaceRoad_BusStation(tile);
+				}
 				break;
 
 			case WID_ROT_TRUCK_STATION:
-				PlaceRoad_TruckStation(tile);
+				if (this->underground) {
+					VpStartPlaceSizing(tile, VPM_X_OR_Y, _remove_button_clicked ? DDSP_REMOVE_TRUCKSTOP : DDSP_BUILD_TRUCKSTOP);
+					VpSetPlaceSizingLimit(_settings_game.station.station_spread);
+				} else {
+					PlaceRoad_TruckStation(tile);
+				}
 				break;
 
 			case WID_ROT_BUILD_BRIDGE:
@@ -716,8 +775,13 @@ struct BuildRoadToolbarWindow : Window {
 				break;
 
 			case WID_ROT_BUILD_TUNNEL:
-				Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRoadTunnel,
-						tile, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
+				/* A tunnel starts on a slope; clicking flat road in front of a hillside makes an underground road portal instead. */
+				if (this->HasUndergroundToggle() && (_remove_button_clicked || this->underground || IsNormalRoadTile(tile))) {
+					PlaceMetroRoadPortal(tile, _cur_roadtype, _remove_button_clicked);
+				} else {
+					Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRoadTunnel,
+							tile, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
+				}
 				break;
 
 			case WID_ROT_CONVERT_ROAD:
@@ -733,6 +797,8 @@ struct BuildRoadToolbarWindow : Window {
 		if (_game_mode != GameMode::Editor && (this->IsWidgetLowered(WID_ROT_BUS_STATION) || this->IsWidgetLowered(WID_ROT_TRUCK_STATION))) SetViewportCatchmentStation(nullptr, true);
 
 		this->RaiseButtons();
+		/* The underground toggle is not a tool: it stays pressed while the view is underground. */
+		if (this->HasUndergroundToggle()) this->SetWidgetLoweredState(WID_ROT_METRO, IsMetroViewActive());
 		this->SetWidgetDisabledState(WID_ROT_REMOVE, true);
 		this->SetWidgetDirty(WID_ROT_REMOVE);
 
@@ -795,6 +861,38 @@ struct BuildRoadToolbarWindow : Window {
 
 	void OnPlaceMouseUp([[maybe_unused]] ViewportPlaceMethod select_method, ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt, TileIndex start_tile, TileIndex end_tile) override
 	{
+		if (pt.x != -1 && this->underground) {
+			switch (select_proc) {
+				case DDSP_PLACE_ROAD_X_DIR:
+				case DDSP_PLACE_ROAD_Y_DIR:
+				case DDSP_PLACE_AUTOROAD: {
+					bool start_half = _place_road_dir == Axis::Y ? _place_road_start_half_y : _place_road_start_half_x;
+					PlaceMetroRoad(start_tile, end_tile, _cur_roadtype, _place_road_dir, start_half, _place_road_end_half, _remove_button_clicked);
+					break;
+				}
+
+				case DDSP_DEMOLISH_AREA:
+					PlaceMetroRoadDemolish(start_tile, end_tile);
+					break;
+
+				case DDSP_BUILD_BUSSTOP:
+				case DDSP_REMOVE_BUSSTOP:
+					PlaceMetroRoadStop(start_tile, end_tile, _cur_roadtype, RoadStopType::Bus, _remove_button_clicked);
+					break;
+
+				case DDSP_BUILD_TRUCKSTOP:
+				case DDSP_REMOVE_TRUCKSTOP:
+					PlaceMetroRoadStop(start_tile, end_tile, _cur_roadtype, RoadStopType::Truck, _remove_button_clicked);
+					break;
+
+				case DDSP_CONVERT_ROAD:
+					PlaceMetroConvertRoad(start_tile, end_tile, _cur_roadtype, IsCtrlPressed());
+					break;
+
+				default: break;
+			}
+			return;
+		}
 		if (pt.x != -1) {
 			switch (select_proc) {
 				default: NOT_REACHED();
@@ -949,6 +1047,7 @@ struct BuildRoadToolbarWindow : Window {
 		Hotkey('T', "tunnel", WID_ROT_BUILD_TUNNEL),
 		Hotkey('R', "remove", WID_ROT_REMOVE),
 		Hotkey('C', "convert", WID_ROT_CONVERT_ROAD),
+		Hotkey('U', "metro", WID_ROT_METRO),
 		Hotkey(WKC_L_BRACKET, "prev_roadtype", to_underlying(SpecialListHotkeys::PreviousItem)),
 		Hotkey(WKC_R_BRACKET, "next_roadtype", to_underlying(SpecialListHotkeys::NextItem)),
 		Hotkey(WKC_L_BRACKET | WKC_CTRL, "first_roadtype", to_underlying(SpecialListHotkeys::FirstItem)),
@@ -968,6 +1067,7 @@ struct BuildRoadToolbarWindow : Window {
 		Hotkey('T', "tunnel", WID_ROT_BUILD_TUNNEL),
 		Hotkey('R', "remove", WID_ROT_REMOVE),
 		Hotkey('C', "convert", WID_ROT_CONVERT_ROAD),
+		Hotkey('U', "metro", WID_ROT_METRO),
 		Hotkey(WKC_L_BRACKET, "prev_tramtype", to_underlying(SpecialListHotkeys::PreviousItem)),
 		Hotkey(WKC_R_BRACKET, "next_tramtype", to_underlying(SpecialListHotkeys::NextItem)),
 		Hotkey(WKC_L_BRACKET | WKC_CTRL, "first_tramtype", to_underlying(SpecialListHotkeys::FirstItem)),
@@ -1011,6 +1111,8 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_road_widgets =
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_REMOVE, STR_ROAD_TOOLBAR_TOOLTIP_TOGGLE_BUILD_REMOVE_FOR_ROAD),
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_CONVERT_ROAD),
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_ROAD, STR_ROAD_TOOLBAR_TOOLTIP_CONVERT_ROAD),
+		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_METRO),
+						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_ROAD_TUNNEL, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
 	EndContainer(),
 };
 
@@ -1057,6 +1159,8 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_tramway_widget
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_REMOVE, STR_ROAD_TOOLBAR_TOOLTIP_TOGGLE_BUILD_REMOVE_FOR_TRAMWAYS),
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_CONVERT_ROAD),
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_ROAD, STR_ROAD_TOOLBAR_TOOLTIP_CONVERT_TRAM),
+		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_METRO),
+						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_ROAD_TUNNEL, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
 	EndContainer(),
 };
 

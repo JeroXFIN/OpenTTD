@@ -27,6 +27,7 @@ enum RoadToolbarWidgets : WidgetID {
 	WID_ROT_BUILD_TUNNEL,   ///< Build tunnel.
 	WID_ROT_REMOVE,         ///< Remove road.
 	WID_ROT_CONVERT_ROAD,   ///< Convert road.
+	WID_ROT_METRO,          ///< Switch between building on the surface and underground.
 };
 
 /** Widgets of the #BuildRoadDepotWindow class. */
