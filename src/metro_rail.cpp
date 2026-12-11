@@ -257,6 +257,8 @@ void SetMetroTrackReservation(TileIndex tile, TrackBits reservation)
 	MetroCell *cell = FindMetroCell(tile);
 	assert(cell != nullptr && !TracksOverlap(reservation) && (reservation & cell->tracks) == reservation);
 	cell->reservation = reservation;
+	/* Like surface rail, redraw the tile so a reservation shown in red clears as soon as it is released. */
+	if (_settings_client.gui.show_track_reservation) MarkTileDirtyByTile(tile);
 }
 
 bool IsMetroRampOrPortal(TileIndex tile)

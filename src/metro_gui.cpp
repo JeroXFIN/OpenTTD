@@ -225,6 +225,8 @@ void DrawMetroSurfaceTile(const TileInfo *ti)
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, front_sep[direction]);
 }
 
+extern const DiagDirectionIndexArray<uint8_t> _tunnel_visibility_frame;
+
 bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 {
 	if (!HasMetroRail()) return false;
@@ -234,9 +236,14 @@ bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 	if (_metro_view) return t->rail_layer != RailLayer::Underground;
 	if (t->rail_layer != RailLayer::Underground) return false;
 
-	/* On the surface, show the part of a train that is still in the tunnel entrance. */
+	/* On the surface, show the part of a train that is still in the mouth of the tunnel entrance,
+	 * using the same point as an ordinary tunnel for where a train vanishes into the hill. */
 	const MetroCell *cell = GetMetroCell(t->tile);
-	return cell == nullptr || cell->surface_portal == INVALID_TILE;
+	if (cell == nullptr || cell->surface_portal == INVALID_TILE) return true;
+	const DiagDirection dir = cell->downhill;
+	const uint pos = (DiagDirToAxis(dir) == Axis::X ? t->x_pos : t->y_pos) & TILE_UNIT_MASK;
+	const uint depth = (dir == DiagDirection::NE || dir == DiagDirection::NW) ? TILE_SIZE - 1 - pos : pos;
+	return depth >= _tunnel_visibility_frame[dir];
 }
 
 /* Underground construction with the rail toolbar. Each click posts commands that are valid on their own, so they work in multiplayer. */
