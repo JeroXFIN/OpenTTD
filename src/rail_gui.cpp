@@ -963,6 +963,8 @@ struct BuildRailToolbarWindow : Window {
 		if (this->IsWidgetLowered(WID_RAT_BUILD_WAYPOINT)) SetViewportCatchmentWaypoint(nullptr, true);
 
 		this->RaiseButtons();
+		/* The underground toggle is not a tool: it stays pressed while the view is underground. */
+		this->SetWidgetLoweredState(WID_RAT_METRO, IsMetroViewActive());
 		this->DisableWidget(WID_RAT_REMOVE);
 		this->SetWidgetDirty(WID_RAT_REMOVE);
 
