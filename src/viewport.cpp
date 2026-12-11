@@ -1252,6 +1252,9 @@ static void ViewportAddLandscape()
 	 * Due to integer-division not rounding down for negative numbers, we need another decrement.
 	 */
 	int row = (upper_left.x + upper_left.y) / (int)TILE_SIZE - 2;
+	/* The underground view draws every tile half a row lower, below height 0, so the rows above
+	 * reach down into the area as well. Without them the top edge of a redrawn area keeps stale pixels. */
+	if (IsMetroViewActive()) row -= 2;
 	bool last_row = false;
 	for (; !last_row; row++) {
 		last_row = true;
