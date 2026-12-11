@@ -577,8 +577,8 @@ struct BuildRailToolbarWindow : Window {
 
 	void UpdateRemoveWidgetStatus(WidgetID clicked_widget)
 	{
-		if (clicked_widget == WID_RAT_BUILD_TUNNEL && this->underground) {
-			/* Portals can be removed with the remove button too. */
+		if (clicked_widget == WID_RAT_BUILD_TUNNEL) {
+			/* Metro portals can be removed with the remove button too. */
 			this->SetWidgetDisabledState(WID_RAT_REMOVE, !this->IsWidgetLowered(clicked_widget));
 			return;
 		}
@@ -811,7 +811,12 @@ struct BuildRailToolbarWindow : Window {
 				break;
 
 			case WID_RAT_BUILD_TUNNEL:
-				Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRailTunnel, tile, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
+				/* A tunnel starts on a slope; clicking flat rail in front of a hillside makes a metro portal instead. */
+				if (_remove_button_clicked || IsPlainRailTile(tile)) {
+					PlaceMetroPortal(tile, _remove_button_clicked);
+				} else {
+					Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRailTunnel, tile, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
+				}
 				break;
 
 			case WID_RAT_CONVERT_RAIL:
