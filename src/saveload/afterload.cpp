@@ -509,7 +509,11 @@ static GroundVehicleFlags FixVehicleInclination(Vehicle *v, Direction dir)
 static void CheckGroundVehiclesAtCorrectZ()
 {
 	for (Vehicle *v : Vehicle::Iterate()) {
-		if (v->IsGroundVehicle()) {
+		if (v->type == VehicleType::Train && Train::From(v)->rail_layer == RailLayer::Underground) {
+			/* Underground trains follow the metro rail height, not the surface. */
+			[[maybe_unused]] const Train *t = Train::From(v);
+			assert(t->z_pos == GetMetroRailZ(t->GetRailLocation(), t->x_pos, t->y_pos));
+		} else if (v->IsGroundVehicle()) {
 			/*
 			 * Either the vehicle is not actually on the given tile, i.e. it is
 			 * in the wormhole of a bridge or a tunnel, or the Z-coordinate must

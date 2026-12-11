@@ -8,6 +8,8 @@
 /** @file order_gui.cpp GUI related to orders. */
 
 #include "stdafx.h"
+#include "metro_gui.h"
+#include "metro_rail.h"
 #include "command_func.h"
 #include "viewport_func.h"
 #include "depot_map.h"
@@ -367,6 +369,18 @@ void DrawOrderString(const Vehicle *v, const Order *order, VehicleOrderID order_
 static Order GetOrderCmdFromTile(const Vehicle *v, TileIndex tile)
 {
 	Order order{};
+
+	/* In the underground view a click on a metro platform targets that station, not the surface. */
+	if (v->type == VehicleType::Train && IsMetroViewActive()) {
+		const Station *st = Station::GetIfValid(GetRailStationAt({tile, RailLayer::Underground}));
+		if (st != nullptr && st->owner == _local_company) {
+			order.MakeGoToStation(st->index);
+			if (IsCtrlPressed()) order.SetLoadType(OrderLoadType::FullLoadAny);
+			if (_settings_client.gui.new_nonstop) order.SetNonStopType(OrderNonStopFlag::NonStop);
+			order.SetStopLocation((OrderStopLocation)(_settings_client.gui.stop_location));
+			return order;
+		}
+	}
 
 	/* check depot first */
 	if (IsDepotTypeTile(tile, (TransportType)(uint)v->type) && IsTileOwner(tile, _local_company)) {

@@ -39,6 +39,7 @@
 #include "newgrf.h"
 #include "newgrf_profiling.h"
 #include "console_func.h"
+#include "core/backup_type.hpp"
 #include "engine_base.h"
 #include "road.h"
 #include "rail.h"
@@ -47,6 +48,7 @@
 #include "company_cmd.h"
 #include "misc_cmd.h"
 #include "metro_cmd.h"
+#include "metro_gui.h"
 #include "metro_rail_internal.h"
 #include "train.h"
 #include "tilearea_type.h"
@@ -3026,9 +3028,14 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway]    metro unsignal <x> <y> <trackdir>");
 		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
 		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
+		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
+		IConsolePrint(CC_HELP, "  metro view [on|off]  (switch between the surface and the underground view)");
 		IConsolePrint(CC_HELP, "  metro info  (counts and a state hash for comparing clients)");
 		return true;
 	}
+
+	/* Scheduled scripts run inside the game loop, where no company is acting; act as the local company. */
+	AutoRestoreBackup cur_company(_current_company, _local_company);
 
 	auto number = [&](size_t index) -> std::optional<uint32_t> {
 		if (index >= argv.size()) return std::nullopt;
@@ -3050,6 +3057,18 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto tile = tile_at(2);
 		if (!tile.has_value()) return false;
 		BuildMetroDemoLine(*tile);
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "toolbar")) {
+		if (ShowMetroToolbar() == nullptr) IConsolePrint(CC_ERROR, "Join a company before building a metro line.");
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "view")) {
+		bool underground = argv.size() < 3 ? !IsMetroViewActive() : StrEqualsIgnoreCase(argv[2], "on");
+		SetMetroView(underground);
+		IConsolePrint(CC_INFO, "Showing the {} view.", underground ? "underground" : "surface");
 		return true;
 	}
 
@@ -3077,9 +3096,9 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto track = argv.size() > 4 ? ParseMetroTrack(argv[4]) : std::nullopt;
 		if (!tile.has_value() || !track.has_value()) return false;
 		if (StrEqualsIgnoreCase(action, "track")) {
-			Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, *tile, *track);
+			Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *tile, *track);
 		} else {
-			Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, *tile, *track);
+			Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcMetroConsole, *tile, *track);
 		}
 		return true;
 	}
@@ -3093,7 +3112,8 @@ static bool ConMetro(std::span<std::string_view> argv)
 			return true;
 		}
 		Track track = TileY(*start) == TileY(*end) ? Track::X : Track::Y;
-		for (TileIndex tile : TileArea(*start, *end)) Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, tile, track);
+		/* One command for the whole line, so a long line does not flood a multiplayer server. */
+		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroConsole, *end, *start, track);
 		return true;
 	}
 
@@ -3101,14 +3121,14 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto tile = tile_at(2);
 		auto direction = argv.size() > 4 ? ParseMetroDirection(argv[4]) : std::nullopt;
 		if (!tile.has_value() || !direction.has_value()) return false;
-		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, *tile, *direction);
+		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroConsole, *tile, *direction);
 		return true;
 	}
 
 	if (StrEqualsIgnoreCase(action, "unportal")) {
 		auto tile = tile_at(2);
 		if (!tile.has_value()) return false;
-		Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, *tile);
+		Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcMetroConsole, *tile);
 		return true;
 	}
 
@@ -3119,9 +3139,9 @@ static bool ConMetro(std::span<std::string_view> argv)
 		Trackdir trackdir = static_cast<Trackdir>(*direction);
 		if (StrEqualsIgnoreCase(action, "signal")) {
 			bool one_way = argv.size() > 5 && StrEqualsIgnoreCase(argv[5], "oneway");
-			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, *tile, trackdir, one_way);
+			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcMetroConsole, *tile, trackdir, one_way);
 		} else {
-			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, *tile, trackdir);
+			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcMetroConsole, *tile, trackdir);
 		}
 		return true;
 	}
@@ -3138,7 +3158,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		} else {
 			return false;
 		}
-		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, *tile, axis, static_cast<uint8_t>(*length));
+		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroConsole, *tile, axis, static_cast<uint8_t>(*length));
 		return true;
 	}
 
@@ -3146,7 +3166,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		auto tile = tile_at(2);
 		if (!tile.has_value()) return false;
 		bool keep_rail = argv.size() > 4 && StrEqualsIgnoreCase(argv[4], "keeprail");
-		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, *tile, keep_rail);
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, *tile, keep_rail);
 		return true;
 	}
 

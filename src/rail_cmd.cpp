@@ -808,7 +808,7 @@ bool FloodHalftile(TileIndex t)
 }
 
 /** Tile deltas for each trackdir. */
-static const TrackdirIndexArray<TileIndexDiffC> _trackdelta{{{
+extern const TrackdirIndexArray<TileIndexDiffC> _trackdelta{{{
 	{ -1,  0 }, {  0,  1 }, { -1,  0 }, {  0,  1 }, {  1,  0 }, {  0,  1 },
 	{  0,  0 },
 	{  0,  0 },
@@ -823,12 +823,12 @@ static const TrackdirIndexArray<TileIndexDiffC> _trackdelta{{{
  * @param trackdir the trackdir.
  * @return The other trackdir.
  */
-static Trackdir GetOtherTrackdir(Trackdir trackdir)
+Trackdir GetOtherTrackdir(Trackdir trackdir)
 {
 	return static_cast<Trackdir>(to_underlying(trackdir) ^ 1);
 }
 
-static CommandCost ValidateAutoDrag(Trackdir *trackdir, TileIndex start, TileIndex end)
+CommandCost ValidateAutoDrag(Trackdir *trackdir, TileIndex start, TileIndex end)
 {
 	int x = TileX(start);
 	int y = TileY(start);

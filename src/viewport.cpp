@@ -61,6 +61,8 @@
  */
 
 #include "stdafx.h"
+#include "metro_gui.h"
+#include "metro_rail.h"
 #include "core/backup_type.hpp"
 #include "landscape.h"
 #include "viewport_func.h"
@@ -435,9 +437,20 @@ Point TranslateXYToTileCoord(const Viewport &vp, int x, int y, bool clamp_to_map
 		return pt;
 	}
 
-	return InverseRemapCoords2(
-			ScaleByZoom(x - vp.left, vp.zoom) + vp.virtual_left,
-			ScaleByZoom(y - vp.top, vp.zoom) + vp.virtual_top, clamp_to_map);
+	int vx = ScaleByZoom(x - vp.left, vp.zoom) + vp.virtual_left;
+	int vy = ScaleByZoom(y - vp.top, vp.zoom) + vp.virtual_top;
+	if (IsMetroViewActive()) {
+		/* The underground view is flat, so the plain inverse projection is exact. */
+		Point pt = InverseRemapCoords(vx, vy);
+		pt.x += METRO_RAIL_Z / 2;
+		pt.y += METRO_RAIL_Z / 2;
+		if (clamp_to_map) {
+			pt.x = Clamp(pt.x, 0, (int)(Map::MaxX() * TILE_SIZE) - 1);
+			pt.y = Clamp(pt.y, 0, (int)(Map::MaxY() * TILE_SIZE) - 1);
+		}
+		return pt;
+	}
+	return InverseRemapCoords2(vx, vy, clamp_to_map);
 }
 
 /* When used for zooming, check area below current coordinates (x,y)
@@ -1201,7 +1214,8 @@ draw_inner:
 static int GetViewportY(Point tile)
 {
 	/* Each increment in X or Y direction moves down by half a tile, i.e. TILE_PIXELS / 2. */
-	return (tile.y * (int)(TILE_PIXELS / 2) + tile.x * (int)(TILE_PIXELS / 2) - TilePixelHeightOutsideMap(tile.x, tile.y)) << ZOOM_BASE_SHIFT;
+	int height = IsMetroViewActive() ? METRO_RAIL_Z : TilePixelHeightOutsideMap(tile.x, tile.y);
+	return (tile.y * (int)(TILE_PIXELS / 2) + tile.x * (int)(TILE_PIXELS / 2) - height) << ZOOM_BASE_SHIFT;
 }
 
 /**
@@ -1264,7 +1278,12 @@ static void ViewportAddLandscape()
 				tile_type = TileType::Void;
 			}
 
-			if (tile_type != TileType::Void) {
+			const bool metro_view = IsMetroViewActive();
+			if (metro_view) {
+				/* The underground layer is a flat plane at metro rail height. */
+				_cur_ti.tileh = SLOPE_FLAT;
+				_cur_ti.z = METRO_RAIL_Z;
+			} else if (tile_type != TileType::Void) {
 				/* We are inside the map => paint landscape. */
 				std::tie(_cur_ti.tileh, _cur_ti.z) = GetTilePixelSlope(_cur_ti.tile);
 			} else {
@@ -1312,7 +1331,12 @@ static void ViewportAddLandscape()
 				_vd.last_foundation_child[FoundationPart::Normal] = LAST_CHILD_NONE;
 				_vd.last_foundation_child[FoundationPart::Halftile] = LAST_CHILD_NONE;
 
-				_tile_type_procs[tile_type]->draw_tile_proc(&_cur_ti);
+				if (metro_view && tile_type != TileType::Void) {
+					DrawMetroViewTile(&_cur_ti);
+				} else {
+					_tile_type_procs[tile_type]->draw_tile_proc(&_cur_ti);
+					if (tile_type != TileType::Void && HasMetroRail()) DrawMetroSurfaceTile(&_cur_ti);
+				}
 				if (_cur_ti.tile != INVALID_TILE) DrawTileSelection(&_cur_ti);
 			}
 		}
@@ -2130,6 +2154,8 @@ void ConstrainAllViewportsZoom()
  */
 void MarkTileDirtyByTile(TileIndex tile, int bridge_level_offset, int tile_height_override)
 {
+	/* The underground view draws every tile on one flat plane. */
+	if (IsMetroViewActive()) tile_height_override = METRO_RAIL_Z / (int)TILE_HEIGHT;
 	Point pt = RemapCoords(TileX(tile) * TILE_SIZE, TileY(tile) * TILE_SIZE, tile_height_override * TILE_HEIGHT);
 	MarkAllViewportsDirty(
 			pt.x - MAX_TILE_EXTENT_LEFT,

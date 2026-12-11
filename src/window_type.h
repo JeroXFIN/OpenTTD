@@ -90,6 +90,12 @@ enum class WindowClass : uint16_t {
 	BuildToolbar,
 
 	/**
+	 * Underground metro construction toolbar; %Window numbers:
+	 *   - 0 = #MetroToolbarWidgets
+	 */
+	MetroToolbar,
+
+	/**
 	 * Scenario build toolbar; %Window numbers:
 	 *   - #TransportType::Water = #DockToolbarWidgets
 	 *   - #TransportType::Road = #RoadToolbarWidgets

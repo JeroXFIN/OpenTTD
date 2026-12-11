@@ -268,6 +268,8 @@ add_files(
     map_type.h
     metro_cmd.h
     metro_demo.cpp
+    metro_gui.cpp
+    metro_gui.h
     metro_rail.cpp
     metro_rail.h
     misc.cpp

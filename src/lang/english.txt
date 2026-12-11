@@ -2864,6 +2864,17 @@ STR_RAIL_TOOLBAR_TOOLTIP_BUILD_RAILROAD_BRIDGE                  :{BLACK}Build ra
 STR_RAIL_TOOLBAR_TOOLTIP_BUILD_RAILROAD_TUNNEL                  :{BLACK}Build railway tunnel. Also press Shift to show cost estimate only
 STR_RAIL_TOOLBAR_TOOLTIP_TOGGLE_BUILD_REMOVE_FOR                :{BLACK}Toggle build/remove for railway track, signals, waypoints and stations. Ctrl+Click to also remove the rail of waypoints and stations
 STR_RAIL_TOOLBAR_TOOLTIP_CONVERT_RAIL                           :{BLACK}Convert/Upgrade the type of rail. Also press Shift to show cost estimate only
+STR_RAIL_TOOLBAR_TOOLTIP_METRO                                  :{BLACK}Open the underground metro construction toolbar
+
+# Metro construction toolbar
+STR_METRO_TOOLBAR_CAPTION                                       :{WHITE}Metro Construction
+STR_METRO_TOOLBAR_TOOLTIP_TRACK                                 :{BLACK}Build underground metro track. Drag to build a line. Ctrl+Click removes track
+STR_METRO_TOOLBAR_TOOLTIP_PORTAL                                :{BLACK}Build a portal on a flat, straight piece of surface railway at height 0 or 1. The ramp descends into the open ground beyond it and connects to the metro
+STR_METRO_TOOLBAR_TOOLTIP_SIGNAL                                :{BLACK}Build underground path signals. Click again to add the other direction, then to remove them one at a time. Ctrl+Click builds a one-way signal, or removes a signal
+STR_METRO_TOOLBAR_TOOLTIP_STATION                               :{BLACK}Build an underground passenger station. Drag along the metro track to choose the platform length
+STR_METRO_TOOLBAR_TOOLTIP_REMOVE                                :{BLACK}Remove underground track, signals, stations or portals. Drag to remove a line of track
+STR_METRO_TOOLBAR_VIEW                                          :{BLACK}Underground
+STR_METRO_TOOLBAR_TOOLTIP_VIEW                                  :{BLACK}Switch the view between the surface and the underground metro layer
 
 STR_RAIL_NAME_RAILROAD                                          :Railway
 STR_RAIL_NAME_ELRAIL                                            :Electrified railway

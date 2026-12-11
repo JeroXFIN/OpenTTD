@@ -294,6 +294,7 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track
 		_metro_cells.try_emplace(tile, MetroCell{tracks, _current_company, RAILTYPE_RAIL, {}}).first->second.tracks.Set(track);
 		AdjustInfrastructure(_current_company, InfrastructureUnits(tracks | track) - InfrastructureUnits(tracks));
 		YapfNotifyTrackLayoutChange(tile, track);
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile, RailLayer::Underground}, track, _current_company);
 	}
 	return {ExpensesType::Construction, RailBuildCost(RAILTYPE_RAIL) + _price[Price::BuildTunnel]};
@@ -321,9 +322,58 @@ CommandCost CmdRemoveMetroTrack(DoCommandFlags flags, TileIndex tile, Track trac
 			_metro_cells.at(tile).tracks = remaining;
 		}
 		YapfNotifyTrackLayoutChange(tile, track);
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile, RailLayer::Underground}, track, _current_company);
 	}
 	return {ExpensesType::Construction, RailClearCost(RAILTYPE_RAIL) + _price[Price::ClearTunnel]};
+}
+
+extern CommandCost ValidateAutoDrag(Trackdir *trackdir, TileIndex start, TileIndex end);
+extern const TrackdirIndexArray<TileIndexDiffC> _trackdelta;
+extern Trackdir GetOtherTrackdir(Trackdir trackdir);
+
+/**
+ * Build or remove a dragged stretch of underground track, following the same path as surface autorail.
+ * Tiles that already have the track, or cannot take it, are skipped once some track has been placed.
+ */
+static CommandCost MetroTrackHelper(DoCommandFlags flags, TileIndex start_tile, TileIndex end_tile, Track track, bool remove)
+{
+	if (!IsValidTrack(track) || !IsValidTile(start_tile) || !IsValidTile(end_tile)) return CMD_ERROR;
+	Trackdir trackdir = TrackToTrackdir(track);
+	CommandCost ret = ValidateAutoDrag(&trackdir, start_tile, end_tile);
+	if (ret.Failed()) return ret;
+
+	CommandCost total(ExpensesType::Construction);
+	CommandCost last_error = CMD_ERROR;
+	bool had_success = false;
+	TileIndex tile = start_tile;
+	for (;;) {
+		ret = remove ? Command<Commands::RemoveMetroTrack>::Do(flags, tile, TrackdirToTrack(trackdir)) :
+				Command<Commands::BuildMetroTrack>::Do(flags, tile, TrackdirToTrack(trackdir));
+		if (ret.Succeeded()) {
+			had_success = true;
+			total.AddCost(ret.GetCost());
+		} else {
+			if (!remove && ret.GetErrorMessage() == STR_ERROR_ALREADY_BUILT) had_success = true;
+			last_error = std::move(ret);
+			if (last_error.GetErrorMessage() == STR_ERROR_OWNED_BY) break;
+		}
+		if (tile == end_tile) break;
+		tile = AddTileIndexDiffCWrap(tile, _trackdelta[trackdir]);
+		if (!IsValidTile(tile)) break;
+		if (!IsDiagonalTrackdir(trackdir)) trackdir = GetOtherTrackdir(trackdir);
+	}
+	return had_success ? total : last_error;
+}
+
+CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track)
+{
+	return MetroTrackHelper(flags, start_tile, end_tile, track, false);
+}
+
+CommandCost CmdRemoveMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track)
+{
+	return MetroTrackHelper(flags, start_tile, end_tile, track, true);
 }
 
 CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction)
@@ -363,12 +413,14 @@ CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirect
 		int z = height * static_cast<int>(TILE_HEIGHT);
 		for (TileIndex ramp_tile : ramp) {
 			_metro_cells.emplace(ramp_tile, MetroCell{track, _current_company, RAILTYPE_RAIL, {}, direction, z});
+			MarkTileDirtyByTile(ramp_tile);
 			z -= static_cast<int>(TILE_HEIGHT);
 		}
 		_metro_cells.at(ramp.front()).surface_portal = tile;
 		_metro_portals.emplace(tile, MetroPortal{tile, ramp.front(), direction, ramp_length});
 		AdjustInfrastructure(_current_company, ramp_length);
 		YapfNotifyTrackLayoutChange(tile, track);
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile}, track, _current_company);
 	}
 	return {ExpensesType::Construction, (_price[Price::BuildTunnel] + RailBuildCost(RAILTYPE_RAIL)) * ramp_length + _price[Price::BuildTunnel]};
@@ -395,11 +447,15 @@ CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile)
 
 	if (flags.Test(DoCommandFlag::Execute)) {
 		cursor = portal.underground;
-		for (uint8_t i = 0; i < portal.ramp_length; i++, cursor = AddTileIndexDiffCWrap(cursor, step)) _metro_cells.erase(cursor);
+		for (uint8_t i = 0; i < portal.ramp_length; i++, cursor = AddTileIndexDiffCWrap(cursor, step)) {
+			_metro_cells.erase(cursor);
+			MarkTileDirtyByTile(cursor);
+		}
 		_metro_portals.erase(it);
 		AdjustInfrastructure(owner, -portal.ramp_length);
 		Track track = DiagDirToDiagTrack(portal.towards_metro);
 		YapfNotifyTrackLayoutChange(tile, track);
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile}, track, owner);
 		TileIndex ramp_end = AddTileIndexDiffCWrap(cursor, TileIndexDiffCByDiagDir(ReverseDiagDir(portal.towards_metro)));
 		RefreshRailTrackSignals({ramp_end, RailLayer::Underground}, track, owner);
@@ -425,6 +481,7 @@ CommandCost CmdBuildMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir d
 		Company::Get(cell->owner)->infrastructure.signal++;
 		DirtyCompanyInfrastructureWindows(cell->owner);
 		YapfNotifyTrackLayoutChange(tile, TrackdirToTrack(direction));
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile, RailLayer::Underground}, TrackdirToTrack(direction), cell->owner);
 	}
 	return {ExpensesType::Construction, _price[Price::BuildSignals]};
@@ -445,6 +502,7 @@ CommandCost CmdRemoveMetroSignal(DoCommandFlags flags, TileIndex tile, Trackdir 
 		Company::Get(cell->owner)->infrastructure.signal--;
 		DirtyCompanyInfrastructureWindows(cell->owner);
 		YapfNotifyTrackLayoutChange(tile, TrackdirToTrack(direction));
+		MarkTileDirtyByTile(tile);
 		RefreshRailTrackSignals({tile, RailLayer::Underground}, TrackdirToTrack(direction), cell->owner);
 	}
 	return {ExpensesType::Construction, _price[Price::ClearSignals]};
@@ -501,6 +559,7 @@ void SetMetroPlatformTile(TileIndex tile, StationID station)
 	auto &cell = _metro_cells.at(tile);
 	cell.station = station;
 	YapfNotifyTrackLayoutChange(tile, FindFirstTrack(cell.tracks));
+	MarkTileDirtyByTile(tile);
 }
 
 void ChangeMetroOwner(Owner old_owner, Owner new_owner)

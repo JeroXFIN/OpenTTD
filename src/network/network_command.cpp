@@ -86,6 +86,8 @@ static constexpr auto _callback_tuple = std::make_tuple(
 	&CcAddVehicleNewGroup,
 	&CcMoveStationName,
 	&CcMoveWaypointName,
+	&CcMetroConsole,
+	&CcMetroDemoStep,
 	&CcMetroDemoTrain,
 	&CcMetroDemoWagon
 );

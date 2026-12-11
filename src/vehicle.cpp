@@ -8,6 +8,7 @@
 /** @file vehicle.cpp Base implementations of all vehicles. */
 
 #include "stdafx.h"
+#include "metro_gui.h"
 #include "pbs.h"
 #include "error.h"
 #include "roadveh.h"
@@ -1145,6 +1146,8 @@ void CallVehicleTicks()
  */
 static void DoDrawVehicle(const Vehicle *v)
 {
+	if (IsVehicleHiddenInCurrentView(v)) return;
+
 	PaletteID pal = PAL_NONE;
 
 	if (v->vehstatus.Test(VehState::DefaultPalette)) pal = v->vehstatus.Test(VehState::Crashed) ? PALETTE_CRASH : GetVehiclePalette(v);
@@ -1293,7 +1296,7 @@ Vehicle *CheckClickOnVehicle(const Viewport &vp, int x, int y)
 			Vehicle *v = _vehicle_viewport_hash[hx + hy]; // already masked & 0xFFF
 
 			while (v != nullptr) {
-				if (!v->vehstatus.Any({VehState::Hidden, VehState::Unclickable}) &&
+				if (!v->vehstatus.Any({VehState::Hidden, VehState::Unclickable}) && !IsVehicleHiddenInCurrentView(v) &&
 					x >= v->coord.left && x <= v->coord.right &&
 					y >= v->coord.top && y <= v->coord.bottom) {
 

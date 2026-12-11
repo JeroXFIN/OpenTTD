@@ -30,6 +30,8 @@
 #include "vehicle_cmd.h"
 #include "vehicle_func.h"
 #include "water_map.h"
+#include "strings_func.h"
+#include "network/network.h"
 
 #include "table/strings.h"
 
@@ -63,7 +65,8 @@ bool CanPlaceDemo(TileIndex origin)
 		if (!IsDemoSurfaceTile(TileXY(x + dx, y)) || !IsDemoSurfaceTile(TileXY(x + dx, y + 1))) return false;
 	}
 	for (uint dx = DEMO_PORTAL + 1; dx <= DEMO_END; ++dx) {
-		if (HasMetroTrack(TileXY(x + dx, y))) return false;
+		TileIndex tile = TileXY(x + dx, y);
+		if (HasMetroTrack(tile) || IsWaterTile(tile) || HasTileWaterGround(tile)) return false;
 	}
 	return true;
 }
@@ -111,7 +114,105 @@ EngineID FindDemoEngine(bool wagon)
 	return best;
 }
 
+/** Progress of the demo line being built by this client. */
+struct DemoProgress {
+	TileIndex depot = INVALID_TILE;
+	uint ramp_length = 0;
+	uint step = 0;
+};
+DemoProgress _demo;
+
 } // namespace
+
+/** Levelling and clearing fail when the ground is already flat and clear, which is fine. */
+static bool IsOptionalDemoStep(uint step)
+{
+	return step <= 1;
+}
+
+/** Send the next construction step of the demo line. */
+static void PostDemoStep()
+{
+	const TileIndex depot = _demo.depot;
+	const uint x = TileX(depot);
+	const uint y = TileY(depot);
+	auto at = [&](uint offset) { return TileXY(x + offset, y); };
+	const uint ramp_end = DEMO_PORTAL + _demo.ramp_length;
+
+	bool sent = true;
+	switch (_demo.step) {
+		case 0:
+			sent = Command<Commands::LevelLand>::Post(STR_ERROR_CAN_T_LEVEL_LAND_HERE, CcMetroDemoStep, TileXY(x + DEMO_PORTAL + 3, y + 1), depot, false, LevelMode::Level);
+			break;
+		case 1:
+			sent = Command<Commands::ClearArea>::Post(STR_ERROR_CAN_T_CLEAR_THIS_AREA, CcMetroDemoStep, at(ramp_end), at(DEMO_PORTAL + 1), false);
+			break;
+		case 2:
+			sent = Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcMetroDemoStep, depot, RAILTYPE_RAIL, DiagDirection::SW);
+			break;
+		case 3:
+			sent = Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_PORTAL), at(1), RAILTYPE_RAIL, Track::X, false, false);
+			break;
+		case 4:
+			sent = Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
+			break;
+		case 5:
+			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), Track::X);
+			break;
+		case 6:
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), Axis::X, DEMO_STATION_A_LENGTH);
+			break;
+		case 7:
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), Axis::X, DEMO_STATION_B_LENGTH);
+			break;
+		case 8: {
+			EngineID engine = FindDemoEngine(false);
+			if (engine == EngineID::Invalid()) {
+				IConsolePrint(CC_WARNING, "No standard rail locomotive is available yet, so the line has no train.");
+				break;
+			}
+			Command<Commands::BuildVehicle>::Post(STR_ERROR_CAN_T_BUY_TRAIN, CcMetroDemoTrain, depot, engine, true, INVALID_CARGO, ClientID::Invalid);
+			break;
+		}
+		default: break;
+	}
+	if (sent) return;
+	if (IsOptionalDemoStep(_demo.step)) {
+		/* In multiplayer a refused command gets no callback; skip ahead ourselves. In single player the callback already did. */
+		if (_networking) {
+			_demo.step++;
+			PostDemoStep();
+		}
+		return;
+	}
+	IConsolePrint(CC_ERROR, "The demo metro line stopped at step {}: the command was refused before it was sent.", _demo.step);
+}
+
+/**
+ * Continue building the demo line after one of its steps, or report why it stopped.
+ * Runs on the client that started the demo.
+ */
+void CcMetroDemoStep(Commands cmd, const CommandCost &result, TileIndex tile)
+{
+	if (result.Failed() && !IsOptionalDemoStep(_demo.step)) {
+		CcMetroConsole(cmd, result, tile);
+		IConsolePrint(CC_ERROR, "The demo metro line stopped at step {}.", _demo.step);
+		return;
+	}
+	_demo.step++;
+	PostDemoStep();
+}
+
+/**
+ * Report the result of a metro command started from the console, since informational
+ * errors are otherwise only shown as error windows.
+ */
+void CcMetroConsole(Commands cmd, const CommandCost &result, TileIndex tile)
+{
+	if (result.Succeeded()) return;
+	std::string message = result.GetErrorMessage() != INVALID_STRING_ID ? GetString(result.GetErrorMessage()) : std::string{"command failed"};
+	IConsolePrint(CC_ERROR, "Command {} at tile {} x {} failed: {}", to_underlying(cmd), TileX(tile), TileY(tile), message);
+}
 
 /**
  * After the demo locomotive is bought, buy a passenger carriage for it.
@@ -146,14 +247,15 @@ void CcMetroDemoWagon(Commands, const CommandCost &result, VehicleID new_veh_id,
 
 	if (result.Succeeded()) Command<Commands::MoveRailVehicle>::Post(STR_ERROR_CAN_T_MOVE_VEHICLE, depot, new_veh_id, locomotive->Last()->index, false);
 
-	VehicleOrderID index = 0;
-	for (uint offset : {DEMO_STATION_A, DEMO_STATION_B}) {
+	/* Insert at the front in reverse, so each order is valid when tested before the previous one
+	 * has come back from the server. */
+	for (uint offset : {DEMO_STATION_B, DEMO_STATION_A}) {
 		StationID station = GetRailStationAt({TileAddXY(depot, offset, 0), RailLayer::Underground});
 		if (station == StationID::Invalid()) continue;
 		Order order;
 		order.MakeGoToStation(station);
 		order.SetNonStopType(OrderNonStopFlag::NonStop);
-		Command<Commands::InsertOrder>::Post(STR_ERROR_CAN_T_INSERT_NEW_ORDER, depot, locomotive->index, index++, order);
+		Command<Commands::InsertOrder>::Post(STR_ERROR_CAN_T_INSERT_NEW_ORDER, depot, locomotive->index, 0, order);
 	}
 	Command<Commands::StartStopVehicle>::Post(STR_ERROR_CAN_T_STOP_START_TRAIN, depot, locomotive->index, false);
 	IConsolePrint(CC_INFO, "Demo metro train {} is on its way.", locomotive->unitnumber);
@@ -177,37 +279,18 @@ bool BuildMetroDemoLine(std::optional<TileIndex> origin)
 		return false;
 	}
 	if (!CanPlaceDemo(*origin)) {
-		IConsolePrint(CC_ERROR, "The demo needs 10 x 2 tiles of open ground at height 0 or 1 starting at the depot tile, and 31 tiles free underground.");
+		IConsolePrint(CC_ERROR, "The demo needs 10 x 2 tiles of open ground at height 0 or 1 starting at the depot tile, and 31 dry tiles free underground.");
 		return false;
 	}
 
 	const TileIndex depot = *origin;
 	const uint x = TileX(depot);
 	const uint y = TileY(depot);
-	const uint height = TileHeight(depot);
-	const uint ramp_length = height + 1;
-	auto at = [&](uint offset) { return TileXY(x + offset, y); };
-
 	IConsolePrint(CC_INFO, "Building a demo metro line from tile {} x {} towards the south-west. Use 'scrollto {} {}' to look at it.", x, y, x, y);
 
-	Command<Commands::LevelLand>::Post(STR_ERROR_CAN_T_LEVEL_LAND_HERE, TileXY(x + DEMO_PORTAL + 3, y + 1), depot, false, LevelMode::Level);
-	for (uint offset = DEMO_PORTAL + 1; offset <= DEMO_PORTAL + ramp_length; ++offset) {
-		Command<Commands::LandscapeClear>::Post(STR_ERROR_CAN_T_CLEAR_THIS_AREA, at(offset));
-	}
-	Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, depot, RAILTYPE_RAIL, DiagDirection::SW);
-	Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, at(DEMO_PORTAL), at(1), RAILTYPE_RAIL, Track::X, false, false);
-	Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, at(DEMO_PORTAL), DiagDirection::SW);
-	for (uint offset = DEMO_PORTAL + ramp_length + 1; offset <= DEMO_END; ++offset) {
-		Command<Commands::BuildMetroTrack>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, at(offset), Track::X);
-	}
-	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, at(DEMO_STATION_A), Axis::X, DEMO_STATION_A_LENGTH);
-	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, at(DEMO_STATION_B), Axis::X, DEMO_STATION_B_LENGTH);
-
-	EngineID engine = FindDemoEngine(false);
-	if (engine == EngineID::Invalid()) {
-		IConsolePrint(CC_WARNING, "No standard rail locomotive is available yet, so the line has no train.");
-		return true;
-	}
-	Command<Commands::BuildVehicle>::Post(STR_ERROR_CAN_T_BUY_TRAIN, CcMetroDemoTrain, depot, engine, true, INVALID_CARGO, ClientID::Invalid);
+	/* In multiplayer every command is tested against the current map before it is sent, so each
+	 * step is sent only once the step it depends on has been executed. */
+	_demo = {depot, TileHeight(depot) + 1, 0};
+	PostDemoStep();
 	return true;
 }
