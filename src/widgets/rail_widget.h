@@ -28,18 +28,7 @@ enum RailToolbarWidgets : WidgetID {
 	WID_RAT_BUILD_TUNNEL,   ///< Build a tunnel.
 	WID_RAT_REMOVE,         ///< Bulldozer to remove rail.
 	WID_RAT_CONVERT_RAIL,   ///< Convert other rail to this type.
-	WID_RAT_METRO,          ///< Open the metro toolbar.
-};
-
-/** Widgets of the #MetroToolbarWindow class. */
-enum MetroToolbarWidgets : WidgetID {
-	WID_MT_CAPTION, ///< Caption of the window.
-	WID_MT_TRACK, ///< Build underground track.
-	WID_MT_PORTAL, ///< Build a portal.
-	WID_MT_SIGNAL, ///< Build underground signals.
-	WID_MT_STATION, ///< Build an underground station.
-	WID_MT_REMOVE, ///< Remove underground infrastructure.
-	WID_MT_VIEW, ///< Toggle the underground view.
+	WID_RAT_METRO,          ///< Switch between building on the surface and underground.
 };
 
 /** Widgets of the #BuildRailStationWindow class. */

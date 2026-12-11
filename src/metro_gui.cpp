@@ -20,6 +20,9 @@
 #include "gfx_func.h"
 #include "rail.h"
 #include "rail_map.h"
+#include "rail_gui.h"
+#include "toolbar_gui.h"
+#include "tilearea_type.h"
 #include "settings_type.h"
 #include "sound_func.h"
 #include "sprite.h"
@@ -32,7 +35,6 @@
 #include "window_func.h"
 #include "window_gui.h"
 #include "zoom_func.h"
-#include "widgets/rail_widget.h"
 
 #include "table/sprites.h"
 #include "table/strings.h"
@@ -51,7 +53,8 @@ void SetMetroView(bool underground)
 	if (_metro_view == underground) return;
 	_metro_view = underground;
 	MarkWholeScreenDirty();
-	SetWindowWidgetDirty(WindowClass::MetroToolbar, 0, WID_MT_VIEW);
+	/* The rail toolbar builds underground while the view is underground. */
+	InvalidateWindowData(WindowClass::BuildToolbar, TransportType::Rail);
 }
 
 /** Sprite for one track piece without ground, as used for reservation overlays. */
@@ -231,279 +234,192 @@ bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 	if (_metro_view) return t->rail_layer != RailLayer::Underground;
 	if (t->rail_layer != RailLayer::Underground) return false;
 
-	/* On the surface, show the part of a train that is still on the open ramp. */
+	/* On the surface, show the part of a train that is still in the tunnel entrance. */
 	const MetroCell *cell = GetMetroCell(t->tile);
-	return cell == nullptr || cell->downhill == DiagDirection::Invalid || t->z_pos < 0;
+	return cell == nullptr || cell->surface_portal == INVALID_TILE;
 }
 
-/** Underground construction toolbar. */
-struct MetroToolbarWindow : Window {
-	WidgetID last_user_action = INVALID_WIDGET;
+/* Underground construction with the rail toolbar. Each click posts commands that are valid on their own, so they work in multiplayer. */
 
-	MetroToolbarWindow(WindowDesc &desc, WindowNumber window_number) : Window(desc)
-	{
-		this->InitNested(window_number);
-		SetMetroView(true);
+/** Build a portal on surface rail, choosing the direction in which the rail runs into a hillside. */
+static void PlacePortal(TileIndex tile)
+{
+	if (!IsPlainRailTile(tile)) {
+		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, tile, DiagDirection::NE);
+		return;
 	}
-
-	void Close(int data = 0) override
-	{
-		if (_thd.GetCallbackWnd() == this) this->OnPlaceObjectAbort();
-		SetMetroView(false);
-		this->Window::Close(data);
+	TrackBits tracks = GetTrackBits(tile);
+	Axis axis = tracks == TrackBits{Track::Y} ? Axis::Y : Axis::X;
+	DiagDirection first = axis == Axis::X ? DiagDirection::SW : DiagDirection::SE;
+	DiagDirection second = ReverseDiagDir(first);
+	DiagDirection chosen = first;
+	if (Command<Commands::BuildMetroPortal>::Do({}, tile, first).Failed() && Command<Commands::BuildMetroPortal>::Do({}, tile, second).Succeeded()) {
+		chosen = second;
 	}
+	Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, chosen);
+}
 
-	void OnPaint() override
-	{
-		this->SetWidgetLoweredState(WID_MT_VIEW, _metro_view);
-		this->DrawWidgets();
+/** Remove the portal whose head or entrance is on the tile. */
+static void RemovePortalAt(TileIndex tile)
+{
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell != nullptr && cell->surface_portal != INVALID_TILE) tile = cell->surface_portal;
+	Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile);
+}
+
+/** Remove every underground signal on the tile. */
+static void RemoveSignalsAt(TileIndex tile)
+{
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell == nullptr || cell->signals.None()) {
+		Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, tile, Trackdir::X_NE);
+		return;
 	}
-
-	void OnClick([[maybe_unused]] Point pt, WidgetID widget, [[maybe_unused]] int click_count) override
-	{
-		switch (widget) {
-			case WID_MT_VIEW:
-				SetMetroView(!_metro_view);
-				this->SetDirty();
-				return;
-
-			case WID_MT_TRACK:
-				HandlePlacePushButton(this, widget, SPR_CURSOR_AUTORAIL, HT_RAIL);
-				break;
-
-			case WID_MT_PORTAL:
-				HandlePlacePushButton(this, widget, SPR_CURSOR_TUNNEL_RAIL, HT_RECT);
-				break;
-
-			case WID_MT_SIGNAL:
-				HandlePlacePushButton(this, widget, ANIMCURSOR_BUILDSIGNALS, HT_RECT);
-				break;
-
-			case WID_MT_STATION:
-				HandlePlacePushButton(this, widget, SPR_CURSOR_RAIL_STATION, HT_RECT);
-				break;
-
-			case WID_MT_REMOVE:
-				HandlePlacePushButton(this, widget, ANIMCURSOR_DEMOLISH, HT_RAIL);
-				break;
-
-			default:
-				return;
-		}
-		this->last_user_action = widget;
-		/* Construction always happens in the underground view. */
-		if (this->IsWidgetLowered(widget)) SetMetroView(true);
-	}
-
-	void OnPlaceObject([[maybe_unused]] Point pt, TileIndex tile) override
-	{
-		switch (this->last_user_action) {
-			case WID_MT_TRACK:
-				VpStartPlaceSizing(tile, VPM_RAILDIRS, DDSP_PLACE_RAIL);
-				break;
-
-			case WID_MT_REMOVE:
-				VpStartPlaceSizing(tile, VPM_RAILDIRS, DDSP_DEMOLISH_AREA);
-				break;
-
-			case WID_MT_STATION:
-				VpStartPlaceSizing(tile, VPM_X_OR_Y, DDSP_BUILD_STATION);
-				break;
-
-			case WID_MT_PORTAL:
-				PlacePortal(tile);
-				break;
-
-			case WID_MT_SIGNAL:
-				PlaceSignal(tile);
-				break;
-
-			default: break;
-		}
-	}
-
-	void OnPlaceDrag(ViewportPlaceMethod select_method, [[maybe_unused]] ViewportDragDropSelectionProcess select_proc, Point pt) override
-	{
-		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
-	}
-
-	void OnPlaceMouseUp([[maybe_unused]] ViewportPlaceMethod select_method, ViewportDragDropSelectionProcess select_proc, Point pt, TileIndex start_tile, TileIndex end_tile) override
-	{
-		if (pt.x == -1) return;
-		switch (select_proc) {
-			case DDSP_PLACE_RAIL: {
-				Track track = static_cast<Track>(_thd.drawstyle & HT_DIR_MASK);
-				TileIndex start = TileVirtXY(_thd.selstart.x, _thd.selstart.y);
-				TileIndex end = TileVirtXY(_thd.selend.x, _thd.selend.y);
-				if (IsCtrlPressed()) {
-					Command<Commands::RemoveMetroTrackLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
-				} else {
-					Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
-				}
-				break;
-			}
-
-			case DDSP_DEMOLISH_AREA: {
-				TileIndex start = TileVirtXY(_thd.selstart.x, _thd.selstart.y);
-				TileIndex end = TileVirtXY(_thd.selend.x, _thd.selend.y);
-				if (start == end) {
-					RemoveAt(end, static_cast<Track>(_thd.drawstyle & HT_DIR_MASK));
-				} else {
-					Command<Commands::RemoveMetroTrackLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, static_cast<Track>(_thd.drawstyle & HT_DIR_MASK));
-				}
-				break;
-			}
-
-			case DDSP_BUILD_STATION: {
-				TileArea area(start_tile, end_tile);
-				Axis axis;
-				if (area.w > 1) {
-					axis = Axis::X;
-				} else if (area.h > 1) {
-					axis = Axis::Y;
-				} else {
-					const MetroCell *cell = GetMetroCell(area.tile);
-					axis = cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
-				}
-				uint length = std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX);
-				Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, axis, static_cast<uint8_t>(length));
-				break;
-			}
-
-			default: break;
-		}
-	}
-
-	void OnPlaceObjectAbort() override
-	{
-		this->RaiseButtons();
-		this->SetWidgetLoweredState(WID_MT_VIEW, _metro_view);
-	}
-
-	/** Build a portal on surface rail, choosing the direction that has room for a ramp. */
-	static void PlacePortal(TileIndex tile)
-	{
-		if (!IsPlainRailTile(tile)) {
-			Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, tile, DiagDirection::NE);
-			return;
-		}
-		TrackBits tracks = GetTrackBits(tile);
-		Axis axis = tracks == TrackBits{Track::Y} ? Axis::Y : Axis::X;
-		DiagDirection first = axis == Axis::X ? DiagDirection::SW : DiagDirection::SE;
-		DiagDirection second = ReverseDiagDir(first);
-		DiagDirection chosen = first;
-		if (Command<Commands::BuildMetroPortal>::Do({}, tile, first).Failed() && Command<Commands::BuildMetroPortal>::Do({}, tile, second).Succeeded()) {
-			chosen = second;
-		}
-		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, chosen);
-	}
-
-	/**
-	 * Change the path signals on a metro tile with one command per click, so each click is valid
-	 * on its own in multiplayer: none, one direction, both directions, the other direction, none.
-	 */
-	static void PlaceSignal(TileIndex tile)
-	{
-		const MetroCell *cell = GetMetroCell(tile);
-		if (cell == nullptr || cell->tracks.None()) {
-			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, tile, Trackdir::X_NE, false);
-			return;
-		}
-		Track track = FindFirstTrack(cell->tracks);
-		Trackdir first = TrackToTrackdir(track);
-		Trackdir second = ReverseTrackdir(first);
-		bool has_first = cell->signals.Test(first);
-		bool has_second = cell->signals.Test(second);
-
-		auto build = [&](Trackdir td, bool one_way) {
-			Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, td, one_way);
-		};
-		auto remove = [&](Trackdir td) {
-			Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
-		};
-
-		if (!has_first && !has_second) {
-			/* The signal faces traffic leaving through the half of the tile that was clicked. */
-			bool far_half = (track == Track::Y) ? _tile_fract_coords.y >= 8 : _tile_fract_coords.x >= 8;
-			Trackdir clicked = TrackdirToExitdir(first) == (far_half ? DiagDirection::SW : DiagDirection::NE) || TrackdirToExitdir(first) == (far_half ? DiagDirection::SE : DiagDirection::NW) ? first : second;
-			build(clicked, IsCtrlPressed());
-		} else if (has_first && has_second) {
-			remove(first);
-		} else {
-			Trackdir existing = has_first ? first : second;
-			if (cell->one_way.Test(existing) || IsCtrlPressed()) {
-				remove(existing);
-			} else {
-				build(ReverseTrackdir(existing), false);
-			}
-		}
-	}
-
-	/** Remove whatever metro object is on a single tile. */
-	static void RemoveAt(TileIndex tile, Track track)
-	{
-		if (GetMetroPortalAt(tile) != nullptr) {
-			Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile);
-			return;
-		}
-		const MetroCell *cell = GetMetroCell(tile);
-		if (cell == nullptr) {
-			Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, tile, track);
-			return;
-		}
-		if (cell->surface_portal != INVALID_TILE) {
-			Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, cell->surface_portal);
-			return;
-		}
-		if (cell->station != StationID::Invalid()) {
-			Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, false);
-			return;
-		}
-		if (cell->signals.Any()) {
-			for (Trackdir td : cell->signals) Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
-			return;
-		}
-		if (!cell->tracks.Test(track)) track = FindFirstTrack(cell->tracks);
-		Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile, track);
-	}
-
-	Point OnInitialPosition([[maybe_unused]] int16_t sm_width, int16_t sm_height, [[maybe_unused]] int window_number) override
-	{
-		Point pt = GetToolbarAlignedWindowPosition(sm_width);
-		pt.y += sm_height;
-		return pt;
-	}
-};
-
-static constexpr std::initializer_list<NWidgetPart> _nested_metro_toolbar_widgets = {
-	NWidget(NWID_HORIZONTAL),
-		NWidget(WWT_CLOSEBOX, Colours::DarkGreen),
-		NWidget(WWT_CAPTION, Colours::DarkGreen, WID_MT_CAPTION), SetStringTip(STR_METRO_TOOLBAR_CAPTION, STR_TOOLTIP_WINDOW_TITLE_DRAG_THIS), SetTextStyle(TextColour::White),
-		NWidget(WWT_STICKYBOX, Colours::DarkGreen),
-	EndContainer(),
-	NWidget(NWID_HORIZONTAL),
-		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_MT_TRACK), SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_AUTORAIL, STR_METRO_TOOLBAR_TOOLTIP_TRACK),
-		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_MT_PORTAL), SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_TUNNEL_RAIL, STR_METRO_TOOLBAR_TOOLTIP_PORTAL),
-		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_MT_SIGNAL), SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_SIGNAL_ELECTRIC_PBS, STR_METRO_TOOLBAR_TOOLTIP_SIGNAL),
-		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_MT_STATION), SetFill(0, 1), SetToolbarMinimalSize(2), SetSpriteTip(SPR_IMG_RAIL_STATION, STR_METRO_TOOLBAR_TOOLTIP_STATION),
-		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_MT_REMOVE), SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_DYNAMITE, STR_METRO_TOOLBAR_TOOLTIP_REMOVE),
-		NWidget(WWT_TEXTBTN, Colours::DarkGreen, WID_MT_VIEW), SetFill(0, 1), SetStringTip(STR_METRO_TOOLBAR_VIEW, STR_METRO_TOOLBAR_TOOLTIP_VIEW),
-	EndContainer(),
-};
-
-static WindowDesc _metro_toolbar_desc(
-	WindowPosition::Manual, "toolbar_metro", 0, 0,
-	WindowClass::MetroToolbar, WindowClass::None,
-	WindowDefaultFlag::Construction,
-	_nested_metro_toolbar_widgets
-);
+	for (Trackdir td : cell->signals) Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
+}
 
 /**
- * Open the metro construction toolbar, which also switches to the underground view.
+ * Change the path signals on a metro tile with one command per click, so each click is valid
+ * on its own in multiplayer: none, one direction, both directions, the other direction, none.
+ */
+static void PlaceSignal(TileIndex tile)
+{
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell == nullptr || cell->tracks.None()) {
+		Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, tile, Trackdir::X_NE, false);
+		return;
+	}
+	Track track = FindFirstTrack(cell->tracks);
+	Trackdir first = TrackToTrackdir(track);
+	Trackdir second = ReverseTrackdir(first);
+	bool has_first = cell->signals.Test(first);
+	bool has_second = cell->signals.Test(second);
+
+	auto build = [&](Trackdir td, bool one_way) {
+		Command<Commands::BuildMetroSignal>::Post(STR_ERROR_CAN_T_BUILD_SIGNALS_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, td, one_way);
+	};
+	auto remove = [&](Trackdir td) {
+		Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
+	};
+
+	if (!has_first && !has_second) {
+		/* The signal faces traffic leaving through the half of the tile that was clicked. */
+		bool far_half = (track == Track::Y) ? _tile_fract_coords.y >= 8 : _tile_fract_coords.x >= 8;
+		Trackdir clicked = TrackdirToExitdir(first) == (far_half ? DiagDirection::SW : DiagDirection::NE) || TrackdirToExitdir(first) == (far_half ? DiagDirection::SE : DiagDirection::NW) ? first : second;
+		build(clicked, IsCtrlPressed());
+	} else if (has_first && has_second) {
+		remove(first);
+	} else {
+		Trackdir existing = has_first ? first : second;
+		if (cell->one_way.Test(existing) || IsCtrlPressed()) {
+			remove(existing);
+		} else {
+			build(ReverseTrackdir(existing), false);
+		}
+	}
+}
+
+/** Remove whatever metro object is on a single tile. */
+static void RemoveAt(TileIndex tile, Track track)
+{
+	if (GetMetroPortalAt(tile) != nullptr) {
+		Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile);
+		return;
+	}
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell == nullptr) {
+		Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, tile, track);
+		return;
+	}
+	if (cell->surface_portal != INVALID_TILE) {
+		Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, cell->surface_portal);
+		return;
+	}
+	if (cell->station != StationID::Invalid()) {
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, false);
+		return;
+	}
+	if (cell->signals.Any()) {
+		for (Trackdir td : cell->signals) Command<Commands::RemoveMetroSignal>::Post(STR_ERROR_CAN_T_REMOVE_SIGNALS_FROM, CcPlaySound_CONSTRUCTION_RAIL, tile, td);
+		return;
+	}
+	if (!cell->tracks.Test(track)) track = FindFirstTrack(cell->tracks);
+	Command<Commands::RemoveMetroTrack>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile, track);
+}
+
+void PlaceMetroTrack(TileIndex start, TileIndex end, Track track, bool remove)
+{
+	if (remove) {
+		Command<Commands::RemoveMetroTrackLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
+	} else {
+		Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
+	}
+}
+
+void PlaceMetroDemolish(TileIndex start, TileIndex end, Track track)
+{
+	if (start == end) {
+		RemoveAt(end, track);
+	} else {
+		Command<Commands::RemoveMetroTrackLong>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, end, start, track);
+	}
+}
+
+void PlaceMetroPortal(TileIndex tile, bool remove)
+{
+	if (remove) {
+		RemovePortalAt(tile);
+	} else {
+		PlacePortal(tile);
+	}
+}
+
+void PlaceMetroSignal(TileIndex tile, bool remove)
+{
+	if (remove) {
+		RemoveSignalsAt(tile);
+	} else {
+		PlaceSignal(tile);
+	}
+}
+
+void PlaceMetroStation(TileIndex start, TileIndex end, bool remove)
+{
+	TileArea area(start, end);
+	if (remove) {
+		/* One command per underground station in the area, keeping the track like surface station removal. */
+		std::vector<StationID> seen;
+		for (TileIndex tile : area) {
+			const MetroCell *cell = GetMetroCell(tile);
+			if (cell == nullptr || cell->station == StationID::Invalid()) continue;
+			if (std::ranges::find(seen, cell->station) != seen.end()) continue;
+			seen.push_back(cell->station);
+			Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, true);
+		}
+		if (seen.empty()) Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, area.tile, true);
+		return;
+	}
+	Axis axis;
+	if (area.w > 1) {
+		axis = Axis::X;
+	} else if (area.h > 1) {
+		axis = Axis::Y;
+	} else {
+		const MetroCell *cell = GetMetroCell(area.tile);
+		axis = cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
+	}
+	uint length = std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX);
+	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, axis, static_cast<uint8_t>(length));
+}
+
+/**
+ * Open the rail toolbar with underground construction switched on.
  * @return The toolbar, or nullptr when the local player has no company.
  */
 Window *ShowMetroToolbar()
 {
 	if (!Company::IsValidID(_local_company)) return nullptr;
-	return AllocateWindowDescFront<MetroToolbarWindow>(_metro_toolbar_desc, 0);
+	Window *w = ShowBuildRailToolbar(_last_built_railtype);
+	if (w != nullptr) SetMetroView(true);
+	return w;
 }

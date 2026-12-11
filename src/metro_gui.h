@@ -5,12 +5,13 @@
  * See the GNU General Public License for more details. You should have received a copy of the GNU General Public License along with OpenTTD. If not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0>.
  */
 
-/** @file metro_gui.h Underground view and metro construction toolbar. */
+/** @file metro_gui.h Underground view and metro construction. */
 
 #ifndef METRO_GUI_H
 #define METRO_GUI_H
 
 #include "tile_type.h"
+#include "track_type.h"
 #include "vehicle_type.h"
 #include "window_type.h"
 
@@ -27,6 +28,13 @@ void DrawMetroViewTile(TileInfo *ti);
 void DrawMetroSurfaceTile(const TileInfo *ti);
 
 bool IsVehicleHiddenInCurrentView(const Vehicle *v);
+
+/* Underground construction from the rail toolbar, used while the metro view is active. */
+void PlaceMetroTrack(TileIndex start, TileIndex end, Track track, bool remove);
+void PlaceMetroDemolish(TileIndex start, TileIndex end, Track track);
+void PlaceMetroPortal(TileIndex tile, bool remove);
+void PlaceMetroSignal(TileIndex tile, bool remove);
+void PlaceMetroStation(TileIndex start, TileIndex end, bool remove);
 
 Window *ShowMetroToolbar();
 

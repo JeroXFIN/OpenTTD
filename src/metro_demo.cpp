@@ -21,6 +21,7 @@
 #include "landscape_cmd.h"
 #include "order_cmd.h"
 #include "rail_cmd.h"
+#include "settings_type.h"
 #include "station_base.h"
 #include "terraform_cmd.h"
 #include "tile_map.h"
@@ -47,11 +48,12 @@ constexpr uint DEMO_STATION_B = 25; ///< First tile of the second underground pl
 constexpr uint DEMO_STATION_B_LENGTH = 4;
 constexpr uint DEMO_END = 30; ///< Last underground track tile.
 
-bool IsDemoSurfaceTile(TileIndex tile)
+/** Whether a tile can be levelled or shaped for the demo: open land within one level of the depot. */
+bool IsDemoSurfaceTile(TileIndex tile, int height)
 {
 	if (!IsValidTile(tile) || IsWaterTile(tile) || HasTileWaterGround(tile)) return false;
 	if (!IsTileType(tile, TileType::Clear) && !IsTileType(tile, TileType::Trees)) return false;
-	return GetTileMaxZ(tile) <= 1;
+	return GetTileZ(tile) + 1 >= height && GetTileMaxZ(tile) <= height + 1;
 }
 
 /** Check whether a demo line fits with its depot at the given tile. */
@@ -60,9 +62,14 @@ bool CanPlaceDemo(TileIndex origin)
 	uint x = TileX(origin);
 	uint y = TileY(origin);
 	if (x < 1 || y < 1 || x + DEMO_END + 1 >= Map::SizeX() || y + 2 >= Map::SizeY()) return false;
-	if (TileHeight(origin) > 1) return false;
+	const int height = TileHeight(origin);
+	if (height + 1 > static_cast<int>(_settings_game.construction.map_height_limit)) return false;
 	for (uint dx = 0; dx <= DEMO_PORTAL + 3; ++dx) {
-		if (!IsDemoSurfaceTile(TileXY(x + dx, y)) || !IsDemoSurfaceTile(TileXY(x + dx, y + 1))) return false;
+		if (!IsDemoSurfaceTile(TileXY(x + dx, y), height) || !IsDemoSurfaceTile(TileXY(x + dx, y + 1), height)) return false;
+	}
+	/* Raising the hillside beyond the portal also tilts the tiles beside it. */
+	for (uint dx = DEMO_PORTAL + 1; dx <= DEMO_PORTAL + 2; ++dx) {
+		if (!IsDemoSurfaceTile(TileXY(x + dx, y - 1), height)) return false;
 	}
 	for (uint dx = DEMO_PORTAL + 1; dx <= DEMO_END; ++dx) {
 		TileIndex tile = TileXY(x + dx, y);
@@ -71,7 +78,7 @@ bool CanPlaceDemo(TileIndex origin)
 	return true;
 }
 
-/** Look for low, open ground next to a town so the underground stations sit below houses. */
+/** Look for open ground next to a town so the underground stations sit below houses. */
 std::optional<TileIndex> FindDemoOrigin()
 {
 	std::vector<const Town *> towns;
@@ -145,27 +152,32 @@ static void PostDemoStep()
 			sent = Command<Commands::LevelLand>::Post(STR_ERROR_CAN_T_LEVEL_LAND_HERE, CcMetroDemoStep, TileXY(x + DEMO_PORTAL + 3, y + 1), depot, false, LevelMode::Level);
 			break;
 		case 1:
-			sent = Command<Commands::ClearArea>::Post(STR_ERROR_CAN_T_CLEAR_THIS_AREA, CcMetroDemoStep, at(ramp_end), at(DEMO_PORTAL + 1), false);
+			/* The tunnel entrance must be bare land. */
+			sent = Command<Commands::ClearArea>::Post(STR_ERROR_CAN_T_CLEAR_THIS_AREA, CcMetroDemoStep, at(DEMO_PORTAL + 1), at(DEMO_PORTAL + 1), false);
 			break;
 		case 2:
-			sent = Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcMetroDemoStep, depot, RAILTYPE_RAIL, DiagDirection::SW);
+			/* Raise the far edge of the tile past the portal so it rises into a hill, like a tunnel entrance. */
+			sent = Command<Commands::TerraformLand>::Post(STR_ERROR_CAN_T_RAISE_LAND_HERE, CcMetroDemoStep, at(DEMO_PORTAL + 2), SLOPE_NE, true);
 			break;
 		case 3:
-			sent = Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_PORTAL), at(1), RAILTYPE_RAIL, Track::X, false, false);
+			sent = Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcMetroDemoStep, depot, RAILTYPE_RAIL, DiagDirection::SW);
 			break;
 		case 4:
-			sent = Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
+			sent = Command<Commands::BuildRailLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_PORTAL), at(1), RAILTYPE_RAIL, Track::X, false, false);
 			break;
 		case 5:
-			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), Track::X);
+			sent = Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcMetroDemoStep, at(DEMO_PORTAL), DiagDirection::SW);
 			break;
 		case 6:
-			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), Axis::X, DEMO_STATION_A_LENGTH);
+			sent = Command<Commands::BuildMetroTrackLong>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_TRACK, CcMetroDemoStep, at(DEMO_END), at(ramp_end + 1), Track::X);
 			break;
 		case 7:
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), Axis::X, DEMO_STATION_A_LENGTH);
+			break;
+		case 8:
 			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), Axis::X, DEMO_STATION_B_LENGTH);
 			break;
-		case 8: {
+		case 9: {
 			EngineID engine = FindDemoEngine(false);
 			if (engine == EngineID::Invalid()) {
 				IConsolePrint(CC_WARNING, "No standard rail locomotive is available yet, so the line has no train.");

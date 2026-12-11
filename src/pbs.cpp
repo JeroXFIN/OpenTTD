@@ -376,7 +376,7 @@ std::optional<bool> TryReserveLayeredSignal(const Train *train, RailLocation ori
 			path.resize(i + 1);
 			break;
 		}
-		if (GetMetroTrackBits(location).Count() != 1 || IsMetroPortalFootprint(location.tile) ||
+		if (GetMetroTrackBits(location).Count() != 1 || IsMetroRampOrPortal(location.tile) ||
 				IsLayeredCrossing(location)) {
 			room = 0;
 		} else {

@@ -19,6 +19,7 @@
 #include "../landscape_cmd.h"
 #include "../metro_cmd.h"
 #include "../metro_rail.h"
+#include "../metro_rail_internal.h"
 #include "../pbs.h"
 #include "../rail_cmd.h"
 #include "../rail_map.h"
@@ -31,6 +32,7 @@
 #include "../tunnel_map.h"
 #include "../water_map.h"
 #include "../table/strings.h"
+#include "metro_test_util.h"
 #include "../safeguards.h"
 
 extern void AfterLoadCompanyStats();
@@ -151,6 +153,7 @@ TEST_CASE("Metro portal protects its footprint until safe demolition", "[metro]"
 	const TileIndex head = TileXY(20, 20);
 	const TileIndex ramp = TileXY(21, 20);
 	MakeRailNormal(head, _current_company, Track::X, RAILTYPE_RAIL);
+	MakeMetroPortalHillside(head, DiagDirection::SW);
 	const auto head_surface = SurfaceFields(head);
 	const auto ramp_surface = SurfaceFields(ramp);
 	const auto before = Ledger();
@@ -173,7 +176,7 @@ TEST_CASE("Metro portal protects its footprint until safe demolition", "[metro]"
 	CHECK(Command<Commands::LandscapeClear>::Do(Execute, ramp).Failed());
 	CHECK(Command<Commands::RemoveRail>::Do(Execute, head, Track::X).Failed());
 	CHECK(Command<Commands::ConvertRail>::Do(Execute, head, head, RAILTYPE_ELECTRIC, false).Failed());
-	CHECK(std::get<0>(Command<Commands::TerraformLand>::Do(Execute, TileXY(22, 21), SLOPE_N, true)).Failed());
+	CHECK(std::get<0>(Command<Commands::TerraformLand>::Do(Execute, TileXY(22, 20), SLOPE_N, false)).Failed());
 	REQUIRE(TryReserveRailTrack(RailLocation{ramp, RailLayer::Underground}, Track::X));
 	CHECK(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Failed());
 	CHECK(Ledger() == built);
@@ -187,10 +190,10 @@ TEST_CASE("Metro portal protects its footprint until safe demolition", "[metro]"
 	CHECK(MetroStep({head}, DiagDirection::SW) == RailLocation{ramp});
 	CHECK_FALSE(HasMetroTrack(ramp));
 	CHECK(Command<Commands::LandscapeClear>::Do(Quote, ramp).Succeeded());
-	CHECK(std::get<0>(Command<Commands::TerraformLand>::Do(Quote, TileXY(22, 21), SLOPE_N, true)).Succeeded());
+	CHECK(std::get<0>(Command<Commands::TerraformLand>::Do(Quote, TileXY(22, 20), SLOPE_N, false)).Succeeded());
 }
 
-TEST_CASE("Metro portal validates the whole two-tile grade and existing tunnel clearance", "[metro]")
+TEST_CASE("Metro portal needs a hillside and validates the whole grade and existing tunnel clearance", "[metro]")
 {
 	ConstructionFixture fixture;
 	for (uint y = 19; y <= 22; y++) {
@@ -201,11 +204,19 @@ TEST_CASE("Metro portal validates the whole two-tile grade and existing tunnel c
 	TileIndex last = TileXY(12, 20);
 	MakeRailNormal(head, _current_company, Track::X, RAILTYPE_RAIL);
 	const auto before = Ledger();
-	SetTileHeight(TileXY(13, 21), 2);
+	/* Flat ground beyond the head is no tunnel entrance. */
+	auto flat = Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW);
+	CHECK(flat.Failed());
+	CHECK(flat.GetErrorMessage() == STR_ERROR_METRO_PORTAL_NEEDS_HILLSIDE);
+	/* Neither is a hill that slopes the other way. */
+	SetTileHeight(TileXY(11, 20), 2);
+	SetTileHeight(TileXY(11, 21), 2);
 	CHECK(Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW).Failed());
+	SetTileHeight(TileXY(11, 20), 1);
+	SetTileHeight(TileXY(11, 21), 1);
 	CHECK(Ledger() == before);
 	CHECK_FALSE(HasMetroTrack(first));
-	SetTileHeight(TileXY(13, 21), 1);
+	MakeMetroPortalHillside(head, DiagDirection::SW);
 
 	TileIndex tunnel_start = TileXY(11, 18);
 	TileIndex tunnel_end = TileXY(11, 22);
@@ -225,7 +236,8 @@ TEST_CASE("Metro portal validates the whole two-tile grade and existing tunnel c
 
 	REQUIRE(Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW).Succeeded());
 	CHECK(IsMetroPortalFootprint(first));
-	CHECK(IsMetroPortalFootprint(last));
+	CHECK_FALSE(IsMetroPortalFootprint(last));
+	CHECK(IsMetroRampOrPortal(last));
 	CHECK(CountMetroTrackCells() == 2);
 	const RailLocation first_rail{first, RailLayer::Underground};
 	const RailLocation last_rail{last, RailLayer::Underground};
@@ -239,6 +251,36 @@ TEST_CASE("Metro portal validates the whole two-tile grade and existing tunnel c
 	REQUIRE(crossing.Failed());
 	CHECK(crossing.GetErrorMessage() == STR_ERROR_ANOTHER_TUNNEL_IN_THE_WAY);
 	CHECK(Ledger() == built);
+	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Succeeded());
+	CHECK(CountMetroTrackCells() == 0);
+}
+
+TEST_CASE("Metro portal works at any height with one ramp tile per level", "[metro]")
+{
+	ConstructionFixture fixture;
+	for (uint y = 17; y <= 24; y++) {
+		for (uint x = 8; x <= 20; x++) SetTileHeight(TileXY(x, y), 4);
+	}
+	const TileIndex head = TileXY(10, 20);
+	MakeRailNormal(head, _current_company, Track::X, RAILTYPE_RAIL);
+	MakeMetroPortalHillside(head, DiagDirection::SW);
+	REQUIRE(Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW).Succeeded());
+	const MetroPortal *portal = GetMetroPortalAt(head);
+	REQUIRE(portal != nullptr);
+	CHECK(portal->ramp_length == 5);
+	CHECK(CountMetroTrackCells() == 5);
+	const int y = 20 * TILE_SIZE + TILE_SIZE / 2;
+	for (uint i = 0; i < 5; i++) {
+		const RailLocation cell{TileXY(11 + i, 20), RailLayer::Underground};
+		CHECK(GetMetroRailZ(cell, (11 + i) * TILE_SIZE, y) == static_cast<int>((4 - i) * TILE_HEIGHT));
+	}
+	CHECK(GetMetroRailZ({TileXY(15, 20), RailLayer::Underground}, 16 * TILE_SIZE, y) == METRO_RAIL_Z);
+	/* Only the hillside entrance is part of the surface; the land over the deeper ramp stays usable. */
+	CHECK(IsMetroPortalFootprint(TileXY(11, 20)));
+	CHECK_FALSE(IsMetroPortalFootprint(TileXY(13, 20)));
+	CHECK(IsMetroRampOrPortal(TileXY(13, 20)));
+	CHECK(Command<Commands::BuildMetroTrack>::Do(Execute, TileXY(13, 20), Track::Y).Failed());
+	CHECK(Command<Commands::LandscapeClear>::Do(Quote, TileXY(13, 20)).Succeeded());
 	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(Execute, head).Succeeded());
 	CHECK(CountMetroTrackCells() == 0);
 }
@@ -277,6 +319,7 @@ TEST_CASE("Metro infrastructure transfers, recounts and clears with ordinary com
 	TileIndex head = TileXY(20, 20);
 	TileIndex track = TileXY(23, 20);
 	MakeRailNormal(head, old_owner, Track::X, RAILTYPE_RAIL);
+	MakeMetroPortalHillside(head, DiagDirection::SW);
 	Company::Get(old_owner)->infrastructure.rail[RAILTYPE_RAIL] = 1;
 	REQUIRE(Command<Commands::BuildMetroPortal>::Do(Execute, head, DiagDirection::SW).Succeeded());
 	REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, track, Track::X).Succeeded());

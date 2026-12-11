@@ -68,7 +68,12 @@ TrackBits GetMetroTrackReservation(TileIndex tile);
 void SetMetroTrackReservation(TileIndex tile, TrackBits reservation);
 
 /** Whether the surface tile is part of a protected portal footprint. */
+/** Whether the tile is a portal head or the hillside entrance, whose surface the portal owns. */
 bool IsMetroPortalFootprint(TileIndex tile);
+/** Whether the tile is a portal head or any cell of its ramp, where no other metro rail may go. */
+bool IsMetroRampOrPortal(TileIndex tile);
+/** Whether lowering the ground of the tile to the given height would uncover a portal ramp. */
+bool IsMetroRampExposedAt(TileIndex tile, int min_height);
 size_t CountMetroTrackCells();
 void ChangeMetroOwner(Owner old_owner, Owner new_owner);
 void CountCompanyMetroInfrastructure();

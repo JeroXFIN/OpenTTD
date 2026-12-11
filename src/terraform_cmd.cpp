@@ -254,6 +254,10 @@ std::tuple<CommandCost, Money, TileIndex> CmdTerraformLand(DoCommandFlags flags,
 				if (direction == -1 && IsTunnelInWay(t, z_min)) {
 					return { CommandCost(STR_ERROR_EXCAVATION_WOULD_DAMAGE), 0, t }; // highlight the tile above the tunnel
 				}
+				/* A metro ramp descending under the hill must stay covered. */
+				if (direction == -1 && IsMetroRampExposedAt(t, z_min)) {
+					return { CommandCost(STR_ERROR_EXCAVATION_WOULD_DAMAGE), 0, t };
+				}
 			}
 
 			/* Is the tile already cleared? */

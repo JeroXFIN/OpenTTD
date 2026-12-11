@@ -365,8 +365,8 @@ static void BuildRailClick_Remove(Window *w)
 	ToggleRailButton_Remove(w);
 	SndClickBeep();
 
-	/* handle station builder */
-	if (w->IsWidgetLowered(WID_RAT_BUILD_STATION)) {
+	/* handle station builder; underground stations are always dragged */
+	if (w->IsWidgetLowered(WID_RAT_BUILD_STATION) && !IsMetroViewActive()) {
 		if (_remove_button_clicked) {
 			/* starting drag & drop remove */
 			if (!_settings_client.gui.station_dragdrop) {
@@ -402,6 +402,11 @@ static void DoRailroadTrack(Track track)
 static void HandleAutodirPlacement()
 {
 	Track trackstat = static_cast<Track>( _thd.drawstyle & HT_DIR_MASK); // 0..5
+
+	if (IsMetroViewActive()) {
+		PlaceMetroTrack(TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y), trackstat, _remove_button_clicked);
+		return;
+	}
 
 	if (_thd.drawstyle & HT_RAIL) { // one tile case
 		GenericPlaceRail(TileVirtXY(_thd.selend.x, _thd.selend.y), trackstat);
@@ -445,6 +450,7 @@ static void HandleAutoSignalPlacement()
 struct BuildRailToolbarWindow : Window {
 	RailType railtype = INVALID_RAILTYPE; ///< Rail type to build.
 	WidgetID last_user_action = INVALID_WIDGET; ///< Last started user action.
+	bool underground = false; ///< Whether the tools currently build the metro.
 
 	BuildRailToolbarWindow(WindowDesc &desc, RailType railtype) : Window(desc), railtype(railtype)
 	{
@@ -462,6 +468,7 @@ struct BuildRailToolbarWindow : Window {
 		if (this->IsWidgetLowered(WID_RAT_BUILD_WAYPOINT)) SetViewportCatchmentWaypoint(nullptr, true);
 		if (_settings_client.gui.link_terraform_toolbar) CloseWindowById(WindowClass::ScenarioGenerateLandscape, 0, false);
 		CloseWindowById(WindowClass::JoinStation, 0);
+		SetMetroView(false);
 		this->Window::Close();
 	}
 
@@ -494,6 +501,7 @@ struct BuildRailToolbarWindow : Window {
 
 		bool can_build = CanBuildVehicleInfrastructure(VehicleType::Train);
 		for (const WidgetID widget : can_build_widgets) this->SetWidgetDisabledState(widget, !can_build);
+		this->UpdateUndergroundMode();
 		if (!can_build) {
 			CloseWindowById(WindowClass::BuildSignal, TransportType::Rail);
 			CloseWindowById(WindowClass::BuildStation, TransportType::Rail);
@@ -538,8 +546,43 @@ struct BuildRailToolbarWindow : Window {
 		this->ReInit();
 	}
 
+	/** Widgets that only build on the surface. */
+	static inline const std::initializer_list<WidgetID> surface_only_widgets = {
+		WID_RAT_BUILD_DEPOT, WID_RAT_BUILD_WAYPOINT, WID_RAT_BUILD_BRIDGE, WID_RAT_CONVERT_RAIL,
+	};
+
+	/**
+	 * Follow the underground view: while it is on, the track, demolish, station, signal and
+	 * tunnel tools build the metro, and the surface-only tools are disabled.
+	 */
+	void UpdateUndergroundMode()
+	{
+		bool underground = IsMetroViewActive();
+		if (this->underground != underground) {
+			this->underground = underground;
+			/* The tools change behaviour, so stop the current one. */
+			if (_thd.GetCallbackWnd() == this) ResetObjectToPlace();
+			CloseWindowById(WindowClass::BuildStation, TransportType::Rail);
+			CloseWindowById(WindowClass::BuildSignal, TransportType::Rail);
+			CloseWindowById(WindowClass::BuildDepot, TransportType::Rail);
+			CloseWindowById(WindowClass::BuildWaypoint, TransportType::Rail);
+			CloseWindowById(WindowClass::JoinStation, 0);
+		}
+		this->SetWidgetLoweredState(WID_RAT_METRO, underground);
+		if (underground) {
+			for (const WidgetID widget : surface_only_widgets) this->DisableWidget(widget);
+		}
+		this->SetDirty();
+	}
+
 	void UpdateRemoveWidgetStatus(WidgetID clicked_widget)
 	{
+		if (clicked_widget == WID_RAT_BUILD_TUNNEL && this->underground) {
+			/* Portals can be removed with the remove button too. */
+			this->SetWidgetDisabledState(WID_RAT_REMOVE, !this->IsWidgetLowered(clicked_widget));
+			return;
+		}
+
 		switch (clicked_widget) {
 			case WID_RAT_REMOVE:
 				/* If it is the removal button that has been clicked, do nothing,
@@ -613,6 +656,13 @@ struct BuildRailToolbarWindow : Window {
 	 */
 	HighLightStyle GetHighLightStyleForWidget(WidgetID widget)
 	{
+		if (this->underground) {
+			switch (widget) {
+				case WID_RAT_DEMOLISH: return HT_RAIL;
+				case WID_RAT_BUILD_TUNNEL: return HT_RECT;
+				default: break;
+			}
+		}
 		switch (widget) {
 			case WID_RAT_BUILD_NS: return HT_LINE | HT_DIR_VL;
 			case WID_RAT_BUILD_X: return HT_LINE | HT_DIR_X;
@@ -637,7 +687,8 @@ struct BuildRailToolbarWindow : Window {
 		if (widget < WID_RAT_BUILD_NS) return;
 
 		if (widget == WID_RAT_METRO) {
-			ShowMetroToolbar();
+			SetMetroView(!IsMetroViewActive());
+			SndClickBeep();
 			return;
 		}
 
@@ -652,6 +703,7 @@ struct BuildRailToolbarWindow : Window {
 		this->last_user_action = widget;
 		bool started = HandlePlacePushButton(this, widget, this->GetCursorForWidget(widget), this->GetHighLightStyleForWidget(widget));
 
+		if (this->underground) widget = INVALID_WIDGET; // Underground tools have no pickers.
 		switch (widget) {
 			case WID_RAT_BUILD_DEPOT:
 				if (started) {
@@ -679,7 +731,7 @@ struct BuildRailToolbarWindow : Window {
 			}
 		}
 
-		this->UpdateRemoveWidgetStatus(widget);
+		this->UpdateRemoveWidgetStatus(this->last_user_action);
 		if (IsCtrlPressed()) RailToolbar_CtrlChanged(this);
 	}
 
@@ -692,6 +744,27 @@ struct BuildRailToolbarWindow : Window {
 
 	void OnPlaceObject([[maybe_unused]] Point pt, TileIndex tile) override
 	{
+		if (this->underground) {
+			switch (this->last_user_action) {
+				case WID_RAT_DEMOLISH:
+					VpStartPlaceSizing(tile, VPM_RAILDIRS, DDSP_DEMOLISH_AREA);
+					return;
+
+				case WID_RAT_BUILD_STATION:
+					VpStartPlaceSizing(tile, _remove_button_clicked ? VPM_X_AND_Y : VPM_X_OR_Y, _remove_button_clicked ? DDSP_REMOVE_STATION : DDSP_BUILD_STATION);
+					return;
+
+				case WID_RAT_BUILD_SIGNALS:
+					PlaceMetroSignal(tile, _remove_button_clicked);
+					return;
+
+				case WID_RAT_BUILD_TUNNEL:
+					PlaceMetroPortal(tile, _remove_button_clicked);
+					return;
+
+				default: break; // Track tools work the same; HandleAutodirPlacement builds underground.
+			}
+		}
 		switch (this->last_user_action) {
 			case WID_RAT_BUILD_NS:
 				VpStartPlaceSizing(tile, VPM_FIX_VERTICAL | VPM_RAILDIRS, DDSP_PLACE_RAIL);
@@ -764,6 +837,25 @@ struct BuildRailToolbarWindow : Window {
 
 	void OnPlaceMouseUp([[maybe_unused]] ViewportPlaceMethod select_method, ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt, TileIndex start_tile, TileIndex end_tile) override
 	{
+		if (pt.x != -1 && this->underground) {
+			switch (select_proc) {
+				case DDSP_PLACE_RAIL:
+					HandleAutodirPlacement();
+					break;
+
+				case DDSP_DEMOLISH_AREA:
+					PlaceMetroDemolish(TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y), static_cast<Track>(_thd.drawstyle & HT_DIR_MASK));
+					break;
+
+				case DDSP_BUILD_STATION:
+				case DDSP_REMOVE_STATION:
+					PlaceMetroStation(start_tile, end_tile, _remove_button_clicked);
+					break;
+
+				default: break;
+			}
+			return;
+		}
 		if (pt.x != -1) {
 			switch (select_proc) {
 				default: NOT_REACHED();

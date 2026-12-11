@@ -49,6 +49,7 @@
 #include "../water_map.h"
 #include "mock_environment.h"
 
+#include "metro_test_util.h"
 #include "../safeguards.h"
 
 extern bool TrainController(Train *v, Vehicle *nomove, bool reverse);
@@ -92,6 +93,7 @@ struct MetroFixture {
 		_current_company = company->index;
 		for (uint x = 3; x <= 12; x++) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
 		for (uint x = 16; x <= 25; x++) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
+		MakeMetroPortalHillside(TrackTile(12), DiagDirection::SW);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(12), DiagDirection::SW).Succeeded());
 		for (uint x = raised_portal ? 15 : 14; x <= 25; x++) REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(x), Track::X).Succeeded());
 	}
@@ -194,6 +196,7 @@ TEST_CASE("Metro routes and reservations distinguish shared map coordinates", "[
 	for (DiagDirection dir : {DiagDirection::NE, DiagDirection::SE, DiagDirection::SW, DiagDirection::NW}) {
 		RailLocation head{TileXY(portal_x, 30)};
 		MakeRailNormal(head.tile, METRO_OWNER, DiagDirToDiagTrack(dir), RAILTYPE_RAIL);
+		MakeMetroPortalHillside(head.tile, dir);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, head.tile, dir).Succeeded());
 		RailLocation foot = MetroStep(head, dir);
 		CHECK(foot.tile == TileAddByDiagDir(head.tile, dir));
@@ -346,6 +349,7 @@ struct DepotRouteFixture : MetroFixture {
 
 		REQUIRE(Depot::CanAllocateItem());
 		MakeRailDepot(this->east, METRO_OWNER, Depot::Create(this->east)->index, DiagDirection::NE, RAILTYPE_RAIL);
+		MakeMetroPortalHillside(this->far_head, DiagDirection::NE);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, this->far_head, DiagDirection::NE).Succeeded());
 	}
 
@@ -456,6 +460,7 @@ TEST_CASE("Layered YAPF invalidates warm portal edges after construction and dem
 	REQUIRE(Command<Commands::RemoveMetroPortal>::Do(DoCommandFlag::Execute, fixture.far_head).Succeeded());
 	CHECK_FALSE(route());
 	CHECK_FALSE(route(false));
+	MakeMetroPortalHillside(fixture.far_head, DiagDirection::NE);
 	REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, fixture.far_head, DiagDirection::NE).Succeeded());
 	CHECK(route());
 	CHECK(route());
@@ -1086,6 +1091,7 @@ TEST_CASE("Metro platform stopping follows the ordered layer and platform length
 	SECTION("The longer lower train arrives through the east portal") {
 		wagons = 5;
 		for (uint x = 27; x <= 28; ++x) MakeRailNormal(TrackTile(x), METRO_OWNER, Track::X, RAILTYPE_RAIL);
+		MakeMetroPortalHillside(TrackTile(27), DiagDirection::NE);
 		REQUIRE(Command<Commands::BuildMetroPortal>::Do(DoCommandFlag::Execute, TrackTile(27), DiagDirection::NE).Succeeded());
 		REQUIRE(Command<Commands::BuildMetroSignal>::Do(DoCommandFlag::Execute, TrackTile(25), Trackdir::X_NE, false).Succeeded());
 		depot = TrackTile(29);

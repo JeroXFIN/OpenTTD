@@ -259,12 +259,27 @@ void SetMetroTrackReservation(TileIndex tile, TrackBits reservation)
 	cell->reservation = reservation;
 }
 
-bool IsMetroPortalFootprint(TileIndex tile)
+bool IsMetroRampOrPortal(TileIndex tile)
 {
 	if (_metro_portals.empty()) return false;
 	if (_metro_portals.contains(tile)) return true;
 	const MetroCell *cell = FindMetroCell(tile);
 	return cell != nullptr && cell->downhill != DiagDirection::Invalid;
+}
+
+bool IsMetroPortalFootprint(TileIndex tile)
+{
+	if (_metro_portals.empty()) return false;
+	if (_metro_portals.contains(tile)) return true;
+	const MetroCell *cell = FindMetroCell(tile);
+	return cell != nullptr && cell->surface_portal != INVALID_TILE;
+}
+
+bool IsMetroRampExposedAt(TileIndex tile, int min_height)
+{
+	if (_metro_portals.empty()) return false;
+	const MetroCell *cell = FindMetroCell(tile);
+	return cell != nullptr && cell->downhill != DiagDirection::Invalid && min_height * static_cast<int>(TILE_HEIGHT) < cell->high_z;
 }
 
 size_t CountMetroTrackCells()
@@ -276,7 +291,7 @@ CommandCost CmdBuildMetroTrack(DoCommandFlags flags, TileIndex tile, Track track
 {
 	if (!CanBuildMetro() || !IsValidTrack(track) || !IsMetroCoordinate(tile)) return CMD_ERROR;
 	if (!IsDryMetroCoordinate(tile)) return CommandCost(STR_ERROR_CAN_T_BUILD_ON_WATER);
-	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (IsMetroRampOrPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 
 	const MetroCell *cell = FindMetroCell(tile);
 	TrackBits tracks{};
@@ -379,7 +394,7 @@ CommandCost CmdRemoveMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, Ti
 CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction)
 {
 	if (!CanBuildMetro() || !IsMetroCoordinate(tile) || !IsValidDiagDirection(direction)) return CMD_ERROR;
-	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (IsMetroRampOrPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	Track track = DiagDirToDiagTrack(direction);
 	if (!IsDryMetroCoordinate(tile) || !IsPlainRailTile(tile) || HasSignals(tile) || GetTrackBits(tile) != track ||
 			GetRailType(tile) != RAILTYPE_RAIL || IsBridgeAbove(tile)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
@@ -387,26 +402,34 @@ CommandCost CmdBuildMetroPortal(DoCommandFlags flags, TileIndex tile, DiagDirect
 	if (ownership.Failed()) return ownership;
 
 	int height;
-	if (!IsTileFlat(tile, &height) || height > 1 || IsTunnelInWay(tile, height)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+	if (!IsTileFlat(tile, &height) || IsTunnelInWay(tile, height)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
 	if (IsOccupiedOrReserved({tile})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+	if (height + 1 > UINT8_MAX) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
 
-	/* The head is existing surface rail. The ramp owns one or two clear surface tiles
-	 * and the corresponding underground cells for the lifetime of the portal. */
+	/* The head is existing surface rail. Beyond it the tunnel enters a hillside, exactly like an
+	 * ordinary tunnel entrance, and then descends one height level per tile under the hill to
+	 * the metro. The ramp needs one tile per height level above the metro. */
 	const uint8_t ramp_length = height + 1;
-	std::array<TileIndex, 2> ramp_tiles;
-	auto ramp = std::span{ramp_tiles}.first(ramp_length);
+	std::vector<TileIndex> ramp;
+	ramp.reserve(ramp_length);
 	TileIndex cursor = tile;
-	for (TileIndex &ramp_tile : ramp) {
+	for (int i = 0; i < ramp_length; i++) {
 		cursor = AddTileIndexDiffCWrap(cursor, TileIndexDiffCByDiagDir(direction));
-		int ramp_height;
-		if (!IsDryMetroCoordinate(cursor) || !IsTileType(cursor, TileType::Clear) ||
-				!IsTileFlat(cursor, &ramp_height) || ramp_height != height || IsBridgeAbove(cursor) ||
-				HasMetroTrack(cursor)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
+		if (!IsDryMetroCoordinate(cursor) || HasMetroTrack(cursor)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
 		for (int z = 0; z <= height; z++) {
 			if (IsTunnelInWay(cursor, z)) return CommandCost(STR_ERROR_ANOTHER_TUNNEL_IN_THE_WAY);
 		}
-		if (IsOccupiedOrReserved({cursor})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
-		ramp_tile = cursor;
+		if (i == 0) {
+			auto [slope, z] = GetTileSlopeZ(cursor);
+			if (!IsTileType(cursor, TileType::Clear) || GetInclinedSlopeDirection(slope) != direction || z != height || IsBridgeAbove(cursor)) {
+				return CommandCost(STR_ERROR_METRO_PORTAL_NEEDS_HILLSIDE);
+			}
+			if (IsOccupiedOrReserved({cursor})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
+		} else if (GetTileZ(cursor) < height - i) {
+			/* The ramp would come out of the ground. */
+			return CommandCost(STR_ERROR_METRO_PORTAL_GROUND_TOO_LOW);
+		}
+		ramp.push_back(cursor);
 	}
 
 	if (flags.Test(DoCommandFlag::Execute)) {
@@ -544,7 +567,7 @@ uint GetRailPlatformLength(RailLocation location, DiagDirection direction)
 CommandCost CheckMetroPlatformTile(TileIndex tile, Track track)
 {
 	if (!CanBuildMetro() || !IsMetroCoordinate(tile)) return CMD_ERROR;
-	if (IsMetroPortalFootprint(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	if (IsMetroRampOrPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	const MetroCell *cell = FindMetroCell(tile);
 	if (cell == nullptr) return CmdBuildMetroTrack({}, tile, track);
 	if (cell->owner != _current_company) return CheckOwnership(cell->owner);
@@ -653,7 +676,7 @@ void ValidateMetroRailAfterLoad()
 	}
 
 	for (const auto &[surface, portal] : _metro_portals) {
-		if (portal.surface != surface || !IsValidDiagDirection(portal.towards_metro) || portal.ramp_length < 1 || portal.ramp_length > 2) {
+		if (portal.surface != surface || !IsValidDiagDirection(portal.towards_metro) || portal.ramp_length < 1) {
 			SlErrorCorrupt("Metro portal with invalid geometry");
 		}
 		if (!IsPlainRailTile(surface) || GetTrackBits(surface) != TrackBits{DiagDirToDiagTrack(portal.towards_metro)}) SlErrorCorrupt("Metro portal without surface rail");
