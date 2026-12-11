@@ -20,6 +20,10 @@
 #include "gfx_func.h"
 #include "rail.h"
 #include "rail_map.h"
+#include "station_map.h"
+#include "water_map.h"
+#include "tree_map.h"
+#include "road_map.h"
 #include "rail_gui.h"
 #include "toolbar_gui.h"
 #include "tilearea_type.h"
@@ -133,39 +137,99 @@ static void DrawMetroSignal(const TileInfo *ti, Trackdir trackdir, bool one_way,
 	AddSortableSpriteToDraw(sprite, PAL_NONE, ti->x + offset.x, ti->y + offset.y, ti->z, {{}, {1, 1, BB_HEIGHT_UNDER_BRIDGE}, {}});
 }
 
+/** Flat ground matching the surface above, so fields, water, towns and terrain stay recognisable underground. */
+static SpriteID GetMetroViewGround(TileIndex tile)
+{
+	switch (GetTileType(tile)) {
+		case TileType::Water: return IsWaterTile(tile) ? SPR_FLAT_WATER_TILE : SPR_FLAT_GRASS_TILE;
+		case TileType::House:
+		case TileType::Station:
+		case TileType::Industry:
+		case TileType::Object:
+			return SPR_CONCRETE_GROUND;
+		case TileType::Clear:
+			if (IsSnowTile(tile) || IsClearGround(tile, ClearGround::Desert)) return SPR_FLAT_SNOW_DESERT_TILE;
+			if (IsClearGround(tile, ClearGround::Rough) || IsClearGround(tile, ClearGround::Rocks)) return SPR_FLAT_ROUGH_LAND;
+			return SPR_FLAT_GRASS_TILE;
+		case TileType::Trees:
+			switch (GetTreeGround(tile)) {
+				case TreeGround::SnowOrDesert: case TreeGround::RoughSnow: return SPR_FLAT_SNOW_DESERT_TILE;
+				case TreeGround::Rough: return SPR_FLAT_ROUGH_LAND;
+				default: return SPR_FLAT_GRASS_TILE;
+			}
+		default: return SPR_FLAT_GRASS_TILE;
+	}
+}
+
+/** Road pieces by #RoadBits, the same original sprites the surface uses for flat road. */
+static constexpr std::array<SpriteID, 16> _metro_view_road_sprites = {
+	0, 0x546, 0x545, 0x53B, 0x544, 0x534, 0x53E, 0x539,
+	0x543, 0x53C, 0x535, 0x538, 0x53D, 0x537, 0x53A, 0x536
+};
+
+/** Draw the roads and rails of the surface, so lines can be laid out against the streets above. */
+static void DrawMetroViewSurfaceGuides(TileIndex tile)
+{
+	switch (GetTileType(tile)) {
+		case TileType::Road:
+			if (IsNormalRoad(tile)) {
+				SpriteID road = _metro_view_road_sprites[GetAllRoadBits(tile).base()];
+				if (road != 0) DrawGroundSprite(road, PAL_NONE);
+			} else if (IsLevelCrossing(tile)) {
+				DrawGroundSprite(GetSingleTrackSprite(GetRailTypeInfo(GetRailType(tile)), GetCrossingRailTrack(tile)), PAL_NONE);
+			}
+			break;
+		case TileType::Railway:
+			if (IsPlainRail(tile)) {
+				const RailTypeInfo *rti = GetRailTypeInfo(GetRailType(tile));
+				for (Track track : GetTrackBits(tile)) DrawGroundSprite(GetSingleTrackSprite(rti, track), PAL_NONE);
+			}
+			break;
+		case TileType::Station:
+			if (HasStationRail(tile)) DrawGroundSprite(GetSingleTrackSprite(GetRailTypeInfo(GetRailType(tile)), GetRailStationTrack(tile)), PAL_NONE);
+			break;
+		default: break;
+	}
+}
+
 /**
- * Draw one tile of the underground view. The underground layer is drawn as a flat plane at
- * height zero so drawing and picking agree regardless of the terrain above.
+ * Draw a tile of the underground view. The surface shows through dimmed, in its own colours and
+ * with its roads and rails, while the metro is drawn at full brightness on a lit tunnel bed.
  */
 void DrawMetroViewTile(TileInfo *ti)
 {
 	TileIndex tile = ti->tile;
+	const MetroCell *cell = GetMetroCell(tile);
+	const MetroPortal *portal = GetMetroPortalAt(tile);
 
-	/* Faint surface cues, so the player can see where towns and water are above. */
-	SpriteID ground;
-	switch (GetTileType(tile)) {
-		case TileType::Water: ground = SPR_FLAT_WATER_TILE; break;
-		case TileType::House:
-		case TileType::Road:
-		case TileType::Station:
-		case TileType::Industry:
-		case TileType::Object: ground = SPR_CONCRETE_GROUND; break;
-		default: ground = SPR_FLAT_BARE_LAND; break;
+	if (cell == nullptr && portal == nullptr) {
+		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
+		DrawMetroViewSurfaceGuides(tile);
+		/* Looking up through the ground: dim everything that is on the surface, twice, so surface
+		 * rail is clearly fainter than the metro. */
+		SpriteID dim = SPR_FLAT_BARE_LAND;
+		SetBit(dim, PALETTE_MODIFIER_TRANSPARENT);
+		DrawGroundSprite(dim, PALETTE_TO_TRANSPARENT);
+		DrawGroundSprite(dim, PALETTE_TO_TRANSPARENT);
+		return;
 	}
-	DrawGroundSprite(ground, PALETTE_NEWSPAPER);
 
 	const RailTypeInfo *rti = GetRailTypeInfo(RAILTYPE_RAIL);
-
-	/* Surface rail that leads into a portal, so the connection is visible from below. */
-	if (const MetroPortal *portal = GetMetroPortalAt(tile); portal != nullptr) {
+	if (portal != nullptr) {
+		/* The surface rail that leads into a portal, marked so portals are easy to find. */
+		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
 		DrawMetroTrackPieces(rti, TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile));
+		DrawGroundSprite(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE);
+		return;
 	}
 
-	const MetroCell *cell = GetMetroCell(tile);
-	if (cell == nullptr) return;
+	/* The tunnel bed of the metro line. */
+	DrawGroundSprite(SPR_FLAT_BARE_LAND, PAL_NONE);
 	rti = GetRailTypeInfo(cell->railtype);
-
 	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation);
+
+	/* The ramp of a portal climbs to the surface here; nothing else can be built on it. */
+	if (cell->downhill != DiagDirection::Invalid) DrawGroundSprite(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE);
 
 	if (cell->station != StationID::Invalid()) {
 		Axis axis = cell->tracks.Test(Track::X) ? Axis::X : Axis::Y;
@@ -176,7 +240,6 @@ void DrawMetroViewTile(TileInfo *ti)
 	for (Trackdir trackdir : cell->signals) {
 		DrawMetroSignal(ti, trackdir, cell->one_way.Test(trackdir), cell->green.Test(trackdir));
 	}
-
 }
 
 /** Draw the descending cutting of a portal ramp on the surface. */
