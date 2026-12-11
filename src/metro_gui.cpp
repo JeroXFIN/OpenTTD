@@ -192,6 +192,12 @@ static void DrawMetroViewSurfaceGuides(TileIndex tile)
 	}
 }
 
+/** Outline the tile in blue, placed like the game's own tile selection, which lifts the sprite by 7. */
+static void DrawMetroPortalOutline()
+{
+	DrawGroundSpriteAt(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE, 0, 0, 7);
+}
+
 /**
  * Draw a tile of the underground view. The surface shows through dimmed, in its own colours and
  * with its roads and rails, while the metro is drawn at full brightness on a lit tunnel bed.
@@ -219,7 +225,7 @@ void DrawMetroViewTile(TileInfo *ti)
 		/* The surface rail that leads into a portal, marked so portals are easy to find. */
 		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
 		DrawMetroTrackPieces(rti, TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile));
-		DrawGroundSprite(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE);
+		DrawMetroPortalOutline();
 		return;
 	}
 
@@ -229,7 +235,7 @@ void DrawMetroViewTile(TileInfo *ti)
 	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation);
 
 	/* The ramp of a portal climbs to the surface here; nothing else can be built on it. */
-	if (cell->downhill != DiagDirection::Invalid) DrawGroundSprite(SPR_SELECT_TILE, PALETTE_SEL_TILE_BLUE);
+	if (cell->downhill != DiagDirection::Invalid) DrawMetroPortalOutline();
 
 	if (cell->station != StationID::Invalid()) {
 		Axis axis = cell->tracks.Test(Track::X) ? Axis::X : Axis::Y;
