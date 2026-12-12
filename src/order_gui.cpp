@@ -363,6 +363,16 @@ void DrawOrderString(const Vehicle *v, const Order *order, VehicleOrderID order_
 }
 
 /**
+ * Whether a vehicle runs a line that can be split into two directions.
+ * @param v The primary vehicle.
+ * @return Whether it is a bus or a passenger tram.
+ */
+static bool IsBusOrPassengerTram(const Vehicle *v)
+{
+	return v->type == VehicleType::Road && RoadVehicle::From(v)->IsBus();
+}
+
+/**
  * Get the order command a vehicle can do in a given tile.
  * @param v Vehicle involved.
  * @param tile Tile being queried.
@@ -560,6 +570,9 @@ private:
 		/* WID_O_SEL_BOTTOM_MIDDLE */
 		DP_BOTTOM_MIDDLE_DELETE       = 0, ///< Display 'delete' in the middle button of the bottom row of the vehicle order window.
 		DP_BOTTOM_MIDDLE_STOP_SHARING = 1, ///< Display 'stop sharing' in the middle button of the bottom row of the vehicle order window.
+
+		/* WID_O_SEL_SPLIT_DIRECTIONS */
+		DP_SPLIT_DIRECTIONS = 0, ///< Display 'split directions' at the end of the bottom row of the bus and tram order window.
 	};
 
 	int selected_order = -1;
@@ -803,6 +816,9 @@ public:
 
 		this->CreateNestedTree();
 		this->vscroll = this->GetScrollbar(WID_O_SCROLLBAR);
+		if (NWidgetStacked *split_sel = this->GetWidget<NWidgetStacked>(WID_O_SEL_SPLIT_DIRECTIONS); split_sel != nullptr) {
+			split_sel->SetDisplayedPlane(IsBusOrPassengerTram(v) ? static_cast<int>(DP_SPLIT_DIRECTIONS) : static_cast<int>(SZSP_NONE));
+		}
 		if (NWidgetCore *nwid = this->GetWidget<NWidgetCore>(WID_O_DEPOT_ACTION); nwid != nullptr) {
 			nwid->SetToolTip(STR_ORDER_TRAIN_DEPOT_ACTION_TOOLTIP + to_underlying(v->type));
 		}
@@ -944,6 +960,11 @@ public:
 		/* Second row. */
 		/* skip */
 		this->SetWidgetDisabledState(WID_O_SKIP, this->vehicle->GetNumOrders() <= 1);
+
+		/* split directions, for shared bus and tram lines */
+		if (this->vehicle->IsGroundVehicle()) {
+			this->SetWidgetDisabledState(WID_O_SPLIT_DIRECTIONS, !shared_orders || !IsBusOrPassengerTram(this->vehicle));
+		}
 
 		/* delete / stop sharing */
 		NWidgetStacked *delete_sel = this->GetWidget<NWidgetStacked>(WID_O_SEL_BOTTOM_MIDDLE);
@@ -1257,6 +1278,10 @@ public:
 
 			case WID_O_STOP_SHARING:
 				this->OrderClick_StopSharing();
+				break;
+
+			case WID_O_SPLIT_DIRECTIONS:
+				Command<Commands::SplitSharedOrders>::Post(STR_ERROR_CAN_T_SPLIT_ORDER_LIST, this->vehicle->tile, this->vehicle->index);
 				break;
 
 			case WID_O_NON_STOP:
@@ -1662,6 +1687,10 @@ static constexpr std::initializer_list<NWidgetPart> _nested_orders_train_widgets
 			EndContainer(),
 			NWidget(NWID_BUTTON_DROPDOWN, Colours::Grey, WID_O_GOTO), SetFill(1, 0),
 					SetStringTip(STR_ORDERS_GO_TO_BUTTON, STR_ORDERS_GO_TO_TOOLTIP), SetResize(1, 0),
+			NWidget(NWID_SELECTION, Colours::Invalid, WID_O_SEL_SPLIT_DIRECTIONS),
+				NWidget(WWT_PUSHTXTBTN, Colours::Grey, WID_O_SPLIT_DIRECTIONS), SetFill(1, 0),
+						SetStringTip(STR_ORDERS_SPLIT_DIRECTIONS_BUTTON, STR_ORDERS_SPLIT_DIRECTIONS_TOOLTIP), SetResize(1, 0),
+			EndContainer(),
 		EndContainer(),
 		NWidget(WWT_RESIZEBOX, Colours::Grey),
 	EndContainer(),

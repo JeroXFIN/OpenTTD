@@ -4819,6 +4819,8 @@ STR_ORDERS_DELETE_TOOLTIP                                       :{BLACK}Delete t
 STR_ORDERS_DELETE_ALL_TOOLTIP                                   :{BLACK}Delete all orders
 STR_ORDERS_STOP_SHARING_BUTTON                                  :{BLACK}Stop sharing
 STR_ORDERS_STOP_SHARING_TOOLTIP                                 :{BLACK}Stop sharing the order list. Ctrl+Click to additionally delete all orders for this vehicle
+STR_ORDERS_SPLIT_DIRECTIONS_BUTTON                              :{BLACK}Split directions
+STR_ORDERS_SPLIT_DIRECTIONS_TOOLTIP                             :{BLACK}Turn this shared line into a two-direction line: half of the vehicles sharing these orders keep them, the other half get a new shared order list visiting the same stops in reverse. Order flags, wait times and travel times go with them. Depot orders are reversed along with the stops; implicit orders are dropped; lines with conditional orders can't be split
 
 STR_ORDERS_GO_TO_BUTTON                                         :{BLACK}Go To
 STR_ORDER_GO_TO_NEAREST_DEPOT                                   :Go to nearest depot
@@ -5551,6 +5553,12 @@ STR_ERROR_CAN_T_SHARE_ORDER_VEHICLE_LIST                        :not all vehicle
 STR_ERROR_CAN_T_SHARE_ORDER_LIST                                :Can't share order list...
 STR_ERROR_CAN_T_STOP_SHARING_ORDER_LIST                         :Can't stop sharing order list...
 STR_ERROR_CAN_T_COPY_ORDER_LIST                                 :Can't copy order list...
+STR_ERROR_CAN_T_SPLIT_ORDER_LIST                                :Can't split the line into two directions...
+STR_ERROR_SPLIT_ORDERS_ONLY_PASSENGERS                          :only bus and passenger tram lines can be split
+STR_ERROR_SPLIT_ORDERS_NOT_SHARED                               :at least two vehicles must share these orders
+STR_ERROR_SPLIT_ORDERS_CONDITIONAL                              :conditional orders have no reverse; remove them first
+STR_ERROR_SPLIT_ORDERS_TOO_FEW_STOPS                            :the line needs at least two stops
+STR_ERROR_SPLIT_ORDERS_ALREADY_BOTH_WAYS                        :the line already runs the same way in both directions
 STR_ERROR_TOO_FAR_FROM_PREVIOUS_DESTINATION                     :too far from previous destination
 STR_ERROR_AIRCRAFT_NOT_ENOUGH_RANGE                             :aircraft has not enough range
 
