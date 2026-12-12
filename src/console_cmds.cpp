@@ -3037,6 +3037,7 @@ static bool ConCommuters(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  commuters  (biggest towns and their public transport share)");
 		IConsolePrint(CC_HELP, "  commuters stations  (stations with the best commuter scores)");
 		IConsolePrint(CC_HELP, "  commuters info  (a state hash for comparing clients, and how long the daily update takes)");
+		IConsolePrint(CC_HELP, "  commuters town <town id>  (where a town's people travel, and how many by public transport)");
 		IConsolePrint(CC_HELP, "  commuters window <town id>  (open a town's commuters window)");
 		IConsolePrint(CC_HELP, "  commuters map <town id>|off  (show a town's houses and destinations on the map, or hide them)");
 		return true;
@@ -3052,6 +3053,21 @@ static bool ConCommuters(std::span<std::string_view> argv)
 		for (const Town *t : Town::Iterate()) { mix(t->index.base()); mix(t->transit_share); mix(t->commuter_population); mix(t->commuter_score_sum); mix(t->growth_rate); }
 		IConsolePrint(CC_INFO, "Commuters: state hash {:016x}.", hash);
 		IConsolePrint(CC_INFO, "Daily commuter update took {} us last time, {} us at most.", _commuter_update_micros_last, _commuter_update_micros_max);
+		return true;
+	}
+
+	if (argv.size() > 2 && StrEqualsIgnoreCase(argv[1], "town")) {
+		auto id = ParseInteger(argv[2]);
+		if (!id.has_value() || !Town::IsValidID(*id)) {
+			IConsolePrint(CC_ERROR, "No town with that id; 'commuters' lists the biggest towns with their ids.");
+			return true;
+		}
+		const Town *t = Town::Get(*id);
+		CommuterTownView view = GetCommuterTownView(t, 10);
+		IConsolePrint(CC_INFO, "{}: {} of {} people live near a station.", GetString(STR_TOWN_NAME, t->index), view.served_population, view.population);
+		for (const CommuterDestination &dest : view.destinations) {
+			IConsolePrint(CC_INFO, "  {} {}: {} of trips, {} of them by public transport.", dest.town == t->index ? "within" : "to", GetString(STR_TOWN_NAME, dest.town), percent(dest.trip_share), percent(dest.transit_share));
+		}
 		return true;
 	}
 

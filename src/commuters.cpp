@@ -71,16 +71,34 @@ uint32_t ModeShare(uint32_t car_ticks, uint32_t transit_ticks)
 }
 
 /**
- * How much people want to travel to a town at some distance: big and close towns attract most trips.
- * @param population Population of the destination town.
+ * Share of the trips to a town that are short enough to walk: the part of the town within walking distance.
+ * From inside the town that is the walking circle against the whole town; it fades out once the town is out of reach.
+ * @param radius Radius of the town in tiles.
+ * @param distance Tiles to its centre.
+ * @return Share in permille.
+ */
+uint32_t WalkingShare(uint32_t radius, uint32_t distance)
+{
+	uint32_t r = std::max<uint32_t>(radius, 1);
+	uint32_t inside = r <= WALK_TILES ? COMMUTER_SCORE_MAX : WALK_TILES * WALK_TILES * COMMUTER_SCORE_MAX / (r * r);
+	if (distance <= r) return inside;
+	if (distance >= r + WALK_TILES) return 0;
+	return inside * (r + WALK_TILES - distance) / WALK_TILES;
+}
+
+/**
+ * How much people want to travel to a town at some distance: big and close towns attract most trips, and walks are left out.
+ * @param town The destination town.
  * @param distance Tiles to its centre.
  * @return Relative weight.
  */
-uint64_t TripWeight(uint32_t population, uint32_t distance)
+uint64_t TripWeight(const TownInfo &town, uint32_t distance)
 {
 	/* Falls off with distance to the power 1.5: most trips stay local, but big towns further away still draw a good share. */
 	uint64_t d = static_cast<uint64_t>(distance) + TRIP_DISTANCE_OFFSET;
-	return static_cast<uint64_t>(population) * ((1ULL << 30) / (d * IntSqrt(static_cast<uint32_t>(d))));
+	uint64_t weight = static_cast<uint64_t>(town.population) * ((1ULL << 30) / (d * IntSqrt(static_cast<uint32_t>(d))));
+	/* People walk to the part of the town that is close by. */
+	return weight / COMMUTER_SCORE_MAX * (COMMUTER_SCORE_MAX - WalkingShare(town.radius, distance));
 }
 
 /**
@@ -129,6 +147,7 @@ std::vector<uint32_t> StationReach(const Network &net, uint32_t origin)
 		if (town.population == 0) continue;
 
 		uint32_t distance = std::abs(o.x - dest.x) + std::abs(o.y - dest.y);
+		if (distance <= WALK_TILES) continue; // People walk to stops this close; a bus would not win them.
 		uint32_t car = CAR_OVERHEAD_TICKS + distance * CarTicksPerTile(std::max(origin_pop, town.population));
 		uint32_t transit = ACCESS_TICKS + cost[d] + EGRESS_TICKS;
 		uint32_t share = ModeShare(car, transit);
@@ -157,7 +176,7 @@ uint16_t StationScore(const Network &net, uint32_t origin)
 	for (uint32_t t = 0; t < net.towns.size(); t++) {
 		const TownInfo &town = net.towns[t];
 		uint32_t distance = std::abs(o.x - town.x) + std::abs(o.y - town.y);
-		uint64_t weight = TripWeight(town.population, distance);
+		uint64_t weight = TripWeight(town, distance);
 		total += weight;
 		won += weight / COMMUTER_SCORE_MAX * reached[t];
 	}
@@ -323,7 +342,7 @@ static void BuildTownList(std::vector<TownInfo> &towns, std::vector<uint32_t> &t
 	for (const Town *t : Town::Iterate()) {
 		if (t->index >= town_index.size()) town_index.resize(t->index.base() + 1, NO_TOWN);
 		town_index[t->index.base()] = static_cast<uint32_t>(towns.size());
-		towns.push_back({static_cast<int>(TileX(t->xy)), static_cast<int>(TileY(t->xy)), t->cache.population});
+		towns.push_back({static_cast<int>(TileX(t->xy)), static_cast<int>(TileY(t->xy)), t->cache.population, IntSqrt(t->cache.squared_town_zone_radius[0])});
 		if (town_ids != nullptr) town_ids->push_back(t->index);
 	}
 }
@@ -406,7 +425,7 @@ CommuterTownView GetCommuterTownView(const Town *t, size_t max_destinations)
 	uint64_t total = 0;
 	for (uint32_t i = 0; i < towns.size(); i++) {
 		uint32_t distance = std::abs(towns[i].x - static_cast<int>(TileX(t->xy))) + std::abs(towns[i].y - static_cast<int>(TileY(t->xy)));
-		uint64_t weight = TripWeight(towns[i].population, distance);
+		uint64_t weight = TripWeight(towns[i], distance);
 		if (weight == 0) continue;
 		total += weight;
 		weights.emplace_back(weight, i);

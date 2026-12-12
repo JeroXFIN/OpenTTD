@@ -60,8 +60,8 @@ TEST_CASE("Commuter passenger multiplier", "[commuters]")
 static Network TwoStopTown(uint32_t travel_ticks, uint32_t monthly_capacity)
 {
 	Network net;
-	net.towns.push_back({100, 100, 4000});
-	net.towns.push_back({100, 160, 2000});
+	net.towns.push_back({100, 100, 4000, 30});
+	net.towns.push_back({100, 160, 2000, 20});
 	net.nodes.push_back({95, 100, 0, 1000, {{1, travel_ticks, monthly_capacity}}});
 	net.nodes.push_back({105, 100, 0, 1000, {{0, travel_ticks, monthly_capacity}}});
 	return net;
@@ -136,5 +136,37 @@ TEST_CASE("Commuter score follows the quality of service", "[commuters]")
 		net.nodes.push_back({50, 50, NO_TOWN, 500, {}});
 		net.nodes[0].edges.push_back({2, 10, 1000});
 		CHECK(StationScore(net, 0) == before);
+	}
+}
+
+TEST_CASE("Commuters walk short trips", "[commuters]")
+{
+	/* Inside a big town, only the walking circle is walked. */
+	CHECK(WalkingShare(80, 0) == WALK_TILES * WALK_TILES * COMMUTER_SCORE_MAX / (80 * 80));
+	/* A village smaller than walking distance is walked entirely, from anywhere in it. */
+	CHECK(WalkingShare(5, 0) == COMMUTER_SCORE_MAX);
+	CHECK(WalkingShare(5, 5) == COMMUTER_SCORE_MAX);
+	/* The walkable part fades out at the edge and is gone once the town is out of reach. */
+	CHECK(WalkingShare(5, 9) == COMMUTER_SCORE_MAX / 2);
+	CHECK(WalkingShare(5, 5 + WALK_TILES) == 0);
+	CHECK(WalkingShare(30, 200) == 0);
+
+	CHECK(TripWeight({0, 0, 500, 5}, 0) == 0);
+	CHECK(TripWeight({0, 0, 500, 40}, 0) > 0);
+	CHECK(TripWeight({0, 0, 500, 40}, 200) == TripWeight({0, 0, 500, 0}, 200));
+
+	SECTION("A stop within walking distance wins no trips") {
+		Network net = TwoStopTown(100, 1000);
+		net.nodes[1].x = 95 + WALK_TILES;
+		CHECK(StationScore(net, 0) == 0);
+		net.nodes[1].x = 96 + WALK_TILES;
+		CHECK(StationScore(net, 0) > 0);
+	}
+
+	SECTION("Local trips matter less in a small town, where many are walked") {
+		Network big = TwoStopTown(200, 1000);
+		Network small = TwoStopTown(200, 1000);
+		small.towns[0].radius = 12;
+		CHECK(StationScore(small, 0) < StationScore(big, 0));
 	}
 }

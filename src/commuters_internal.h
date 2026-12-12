@@ -26,7 +26,8 @@ static constexpr uint32_t MIN_WAIT_TICKS = 8; ///< Shortest average wait, for a 
 static constexpr uint32_t MAX_WAIT_TICKS = 1110; ///< Longest average wait, half a month.
 static constexpr uint32_t WAIT_CAPACITY_FACTOR = 2220 * 20; ///< Average wait is this divided by monthly capacity: a month of ticks, half the headway of 40-seat vehicles.
 static constexpr uint32_t UNKNOWN_TRAVEL_TICKS_PER_TILE = 32; ///< Travel time of a link that has not been measured yet.
-static constexpr uint32_t MAX_TRANSIT_TICKS = 2220 * 2; ///< Journeys longer than two months are not considered.
+static constexpr uint32_t MAX_TRANSIT_TICKS = 2220 * 12; ///< Journeys longer than a year are not considered; trains between far cities on big maps take months.
+static constexpr uint32_t WALK_TILES = 8; ///< Trips this short are walked: they count for neither car nor public transport.
 static constexpr uint32_t TRIP_DISTANCE_OFFSET = 64; ///< Tiles added to every trip distance, so trips within a town do not dwarf the rest.
 static constexpr uint32_t NO_TOWN = UINT32_MAX; ///< Node or origin that belongs to no town.
 
@@ -51,6 +52,7 @@ struct TownInfo {
 	int x; ///< Tile x of the town centre.
 	int y; ///< Tile y of the town centre.
 	uint32_t population; ///< Town population.
+	uint32_t radius = 0; ///< Rough radius of the built-up area, in tiles.
 };
 
 /** Everything the model needs: the passenger network and every town on the map. */
@@ -62,7 +64,8 @@ struct Network {
 uint32_t CarTicksPerTile(uint32_t population);
 uint32_t WaitTicks(uint32_t monthly_capacity);
 uint32_t ModeShare(uint32_t car_ticks, uint32_t transit_ticks);
-uint64_t TripWeight(uint32_t population, uint32_t distance);
+uint32_t WalkingShare(uint32_t radius, uint32_t distance);
+uint64_t TripWeight(const TownInfo &town, uint32_t distance);
 std::vector<uint32_t> StationReach(const Network &net, uint32_t origin);
 uint16_t StationScore(const Network &net, uint32_t origin);
 
