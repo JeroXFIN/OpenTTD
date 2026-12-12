@@ -1332,6 +1332,74 @@ TEST_CASE("Trains wait at a red underground block signal and go on when it clear
 	CHECK(passed);
 }
 
+TEST_CASE("Underground block signals turn red as a train enters their block and green once it has left", "[metro]")
+{
+	MetroFixture fixture;
+	_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+	const RailLocation first = Underground(21);
+	const RailLocation second = Underground(17);
+	REQUIRE(BuildMetroSignals(first.tile, Track::X, SignalType::Block, 2).Succeeded());
+	REQUIRE(BuildMetroSignals(second.tile, Track::X, SignalType::Block, 2).Succeeded());
+	REQUIRE(IsRailSignalGreen(first, Trackdir::X_NE));
+	REQUIRE(IsRailSignalGreen(second, Trackdir::X_NE));
+
+	Train *train = AssembleConsist(TileXY(6, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(24), 8);
+	train->direction = Direction::NE;
+	for (Train *u = train->Next(); u != nullptr; u = u->Next()) {
+		PlaceMovingEngine(u, Underground(25), 8);
+		u->direction = Direction::NE;
+	}
+
+	/* Each signal turns red the moment the front reaches it, as on the surface. */
+	auto run_until = [&](auto done) {
+		for (int i = 0; i < 2000; ++i) {
+			if (done()) return true;
+			CallVehicleTicks();
+		}
+		return done();
+	};
+	REQUIRE(run_until([&] { return train->GetRailLocation() == first; }));
+	CHECK_FALSE(IsRailSignalGreen(first, Trackdir::X_NE));
+
+	/* Once the whole train has passed the second signal, the block behind it is empty again. */
+	REQUIRE(run_until([&] { return train->Last()->GetRailLocation() == Underground(16); }));
+	CHECK(IsRailSignalGreen(first, Trackdir::X_NE));
+	CHECK_FALSE(IsRailSignalGreen(second, Trackdir::X_NE));
+}
+
+TEST_CASE("Underground path signals clear before a train reaches them, so it does not brake", "[metro]")
+{
+	MetroFixture fixture;
+	_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+	_settings_game.pf.path_backoff_interval = 20;
+	const RailLocation signal = Underground(20);
+	/* A junction beyond the signal keeps it red until a train reserves a path. */
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(DoCommandFlag::Execute, TrackTile(18), RAILTYPE_RAIL, Track::Upper).Succeeded());
+	REQUIRE(BuildMetroSignals(signal.tile, Track::X, SignalType::PathOneWay, 2).Succeeded());
+	REQUIRE(HasRailPathSignal(signal, Trackdir::X_NE));
+	REQUIRE_FALSE(IsRailSignalGreen(signal, Trackdir::X_NE));
+
+	Train *train = AssembleConsist(TileXY(6, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(24), 8);
+	train->direction = Direction::NE;
+	train->cur_speed = 0;
+
+	bool green_before = false;
+	int slowest_near_signal = INT_MAX;
+	for (int i = 0; i < 2000 && train->GetRailLocation() != signal; ++i) {
+		CallVehicleTicks();
+		if (train->GetRailLocation() == Underground(21)) {
+			green_before |= IsRailSignalGreen(signal, Trackdir::X_NE);
+			slowest_near_signal = std::min<int>(slowest_near_signal, train->cur_speed);
+		}
+	}
+	REQUIRE(train->GetRailLocation() == signal);
+	CHECK(green_before);
+	CHECK_FALSE(train->vehstatus.Test(VehState::TrainSlowing));
+	CHECK(slowest_near_signal > 30);
+}
+
 TEST_CASE("Dragging places and removes underground signals at the chosen spacing", "[metro]")
 {
 	MetroFixture fixture;

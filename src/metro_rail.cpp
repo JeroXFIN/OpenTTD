@@ -561,16 +561,28 @@ CommandCost CmdRemoveMetroPortal(DoCommandFlags flags, TileIndex tile)
 	return {ExpensesType::Construction, _price[Price::ClearTunnel] * (portal.ramp_length + 1)};
 }
 
-/** Signal directions on a track: bit 1 along the track's first trackdir, bit 0 against it, as surface CycleSignalSide counts them. */
+/**
+ * The direction surface rail keeps in the higher of a track's two signal bits, so new one-way signals face, and signals
+ * cycle and copy, as they do on the surface. For the left and right pieces that is the northbound direction.
+ * @param track The track.
+ * @return The trackdir counted first.
+ */
+static Trackdir GetMetroSignalFirstTrackdir(Track track)
+{
+	const Trackdir first = TrackToTrackdir(track);
+	return SignalAlongTrackdir(first) == KillFirstBit(SignalOnTrack(track)) ? first : ReverseTrackdir(first);
+}
+
+/** Signal directions on a track: bit 1 along its first trackdir, bit 0 against it, as surface CycleSignalSide counts them. */
 static uint8_t GetMetroSignalDirs(const MetroCell &cell, Track track)
 {
-	Trackdir along = TrackToTrackdir(track);
+	Trackdir along = GetMetroSignalFirstTrackdir(track);
 	return (cell.signals.Test(along) ? 2 : 0) | (cell.signals.Test(ReverseTrackdir(along)) ? 1 : 0);
 }
 
 static void SetMetroSignalDirs(MetroCell &cell, Track track, uint8_t dirs)
 {
-	Trackdir along = TrackToTrackdir(track);
+	Trackdir along = GetMetroSignalFirstTrackdir(track);
 	cell.signals.Set(along, HasBit(dirs, 1));
 	cell.signals.Set(ReverseTrackdir(along), HasBit(dirs, 0));
 	cell.green &= cell.signals;
@@ -742,7 +754,7 @@ static CommandCost MetroSignalTrackHelper(DoCommandFlags flags, TileIndex tile, 
 	bool had_success = false;
 	auto build_signal = [&](TileIndex at, Trackdir td, bool test_only) {
 		Track at_track = TrackdirToTrack(td);
-		bool first_is_along = td == TrackToTrackdir(at_track);
+		bool first_is_along = td == GetMetroSignalFirstTrackdir(at_track);
 		uint8_t dirs = 0;
 		if (along) dirs |= first_is_along ? 2 : 1;
 		if (against) dirs |= first_is_along ? 1 : 2;

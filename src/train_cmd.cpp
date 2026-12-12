@@ -58,6 +58,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse = true); // Also us
 static TileIndex TrainApproachingCrossingTile(const Train *v);
 static void CheckIfTrainNeedsService(Train *v);
 static void CheckNextTrainTile(Train *v);
+static bool CheckCompatibleRail(const Train *v, RailLocation location, bool check_railtype);
 
 /** Initial x subtile coordinate of rail vehicles for each direction. */
 static constexpr DiagDirectionIndexArray<uint8_t> _vehicle_initial_x_fract{10, 8, 4,  8};
@@ -2323,6 +2324,42 @@ void Train::PlayLeaveStationSound(bool force) const
  * Check if the train is on the last reserved tile and try to extend the path then.
  * @param consist %Train that needs its path extended.
  */
+/**
+ * Look-ahead for a train on or bound for underground rail: when the next cell has a path signal facing the train,
+ * try to reserve through it now, as surface trains do in CheckNextTrainTile.
+ * @param consist The train.
+ * @param moving_front Its moving front.
+ */
+static void CheckNextLayeredSignal(Train *consist, const Train *moving_front)
+{
+	if (!HasMetroRail() || moving_front->track == Track::Wormhole || moving_front->track == Track::Depot) return;
+	switch (consist->current_order.GetType()) {
+		case OT_NOTHING:
+		case OT_LEAVESTATION:
+		case OT_LOADING:
+			if (consist->GetNumOrders() > 0) return;
+			break;
+		default:
+			break;
+	}
+
+	const RailLocation current = moving_front->GetRailLocation();
+	/* A train about to stop at this platform waits to claim its way out until it leaves. */
+	const StationID station = GetRailStationAt(current);
+	if (station != StationID::Invalid() && consist->current_order.ShouldStopAtStation(consist, station)) return;
+
+	const Trackdir trackdir = moving_front->GetVehicleTrackdir();
+	if (!IsValidTrackdir(trackdir)) return;
+	const DiagDirection exitdir = TrackdirToExitdir(trackdir);
+	const RailLocation next = MetroStep(current, exitdir);
+	TrackdirBits next_trackdirs = GetMetroTrackStatus(next, ReverseDiagDir(exitdir)).trackdirs & DiagdirReachesTrackdirs(exitdir);
+	if (next_trackdirs.Count() != 1) return;
+	const Trackdir next_dir = FindFirstTrackdir(next_trackdirs);
+	if (!HasRailPathSignal(next, next_dir) || IsRailOnewaySignalBlocking(next, next_dir)) return;
+	if (!CheckCompatibleRail(consist, next, false)) return;
+	TryReserveLayeredSignal(consist, current, trackdir, next, next_dir);
+}
+
 static void CheckNextTrainTile(Train *consist)
 {
 	/* Don't do any look-ahead if path_backoff_interval is 255. */
@@ -2332,8 +2369,11 @@ static void CheckNextTrainTile(Train *consist)
 
 	/* Exit if we are inside a depot. */
 	if (moving_front->track == Track::Depot) return;
-	/* Layered paths are extended at their next path signal. */
-	if (IsMetroTrainLocation(moving_front->GetRailLocation()) || HasLayeredTrainReservation(consist)) return;
+	/* Layered paths are claimed through the next path signal one cell ahead, so the signal clears before the train has to brake for it. */
+	if (IsMetroTrainLocation(moving_front->GetRailLocation()) || HasLayeredTrainReservation(consist)) {
+		CheckNextLayeredSignal(consist, moving_front);
+		return;
+	}
 
 	switch (consist->current_order.GetType()) {
 		/* Exit if we reached our destination depot. */
@@ -3796,11 +3836,13 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 		}
 
 		if (update_signals_crossing) {
+			/* As on the surface: the front occupies the block ahead of the cell it enters, and
+			 * the tail frees the block behind the cell it leaves, which a signal on that cell bounds. */
 			if (v->IsMovingFront() && v->rail_layer == RailLayer::Underground) {
-				UpdateSignalsOnSegment(new_rail, ReverseDiagDir(enterdir), v->owner);
+				UpdateSignalsOnSegment(new_rail, enterdir, v->owner);
 			}
 			if (v->GetMovingNext() == nullptr && old_rail.layer == RailLayer::Underground) {
-				UpdateSignalsOnSegment(old_rail, enterdir, v->owner);
+				UpdateSignalsOnSegment(old_rail, ReverseDiagDir(enterdir), v->owner);
 			}
 			if (v->IsMovingFront() && v->rail_layer == RailLayer::Surface) {
 				if (TrainMovedChangeSignals(gp.new_tile, enterdir) && !HasLayeredTrainReservation(first)) {
