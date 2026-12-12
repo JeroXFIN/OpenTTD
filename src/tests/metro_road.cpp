@@ -128,7 +128,7 @@ struct RoadMetroFixture {
 
 	StationID BuildStop(uint x, uint8_t length = 1)
 	{
-		REQUIRE(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(x), this->type, RoadStopType::Bus, Axis::X, length).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(x), this->type, RoadStopType::Bus, Axis::X, length, StationID::Invalid(), false).Succeeded());
 		StationID station = GetMetroRoadStopAt(RoadTile(x));
 		REQUIRE(Station::IsValidID(station));
 		return station;
@@ -274,7 +274,7 @@ TEST_CASE("A bus drives through a road portal and loads at two underground stops
 	CHECK(bus->road_layer == RailLayer::Surface);
 
 	/* Stops come out again, leaving their road. */
-	CHECK(Command<Commands::RemoveMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(23)).Succeeded());
+	CHECK(Command<Commands::RemoveMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(23), RoadTile(22)).Succeeded());
 	CHECK(GetMetroRoadStopAt(RoadTile(22)) == StationID::Invalid());
 	CHECK(GetMetroRoadBits(UndergroundRoad(22), RoadTramType::Road) == ROAD_X);
 	ValidateMetroRoadAfterLoad();
@@ -316,8 +316,8 @@ TEST_CASE("A bankrupt company's underground road stays for others; stops cannot 
 	const StationID stop = fixture.BuildStop(17, 2);
 
 	/* Nothing underground may go below the portal head or along its ramp. */
-	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(12), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
-	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(13), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(12), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1, StationID::Invalid(), false).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(13), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1, StationID::Invalid(), false).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 
 	/* Bankruptcy: the road and portal stay, owned by nobody; the stop goes with its station. */
 	const size_t cells = CountMetroRoadCells();
@@ -332,8 +332,40 @@ TEST_CASE("A bankrupt company's underground road stays for others; stops cannot 
 
 	/* Anyone may build on or remove road that belongs to nobody, but not put a stop on it. */
 	CHECK(Command<Commands::BuildMetroRoad>::Do(DoCommandFlag::Execute, RoadTile(20), ROADTYPE_ROAD, ROAD_Y).Succeeded());
-	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(22), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).Failed());
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(22), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1, StationID::Invalid(), false).Failed());
 	CHECK(Command<Commands::RemoveMetroRoad>::Do(DoCommandFlag::Execute, RoadTile(24), RoadTramType::Road, ROAD_X).Succeeded());
 	CHECK(Command<Commands::RemoveMetroRoadPortal>::Do(DoCommandFlag::Execute, RoadTile(12)).Succeeded());
+	ValidateMetroRoadAfterLoad();
+}
+
+TEST_CASE("Underground road stops join stations like surface stops", "[metro]")
+{
+	RoadMetroFixture fixture;
+	const StationID a = fixture.BuildStop(17);
+	CHECK(fixture.BuildStop(18) == a);
+	CHECK(Station::Get(a)->metro_road_stop.w == 2);
+
+	/* A truck stop next to it joins the same station, which then has both kinds. */
+	REQUIRE(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(19), ROADTYPE_ROAD, RoadStopType::Truck, Axis::X, 1, StationID::Invalid(), false).Succeeded());
+	CHECK(GetMetroRoadStopAt(RoadTile(19)) == a);
+	CHECK(GetMetroRoadStopType(RoadTile(19)) == RoadStopType::Truck);
+	CHECK(Station::Get(a)->facilities.Test(StationFacility::BusStop));
+	CHECK(Station::Get(a)->facilities.Test(StationFacility::TruckStop));
+	RoadVehicle *bus = fixture.BuildVehicle();
+	CHECK(CanVehicleUseStation(bus, Station::Get(a)));
+
+	/* With Ctrl a stop next to it is a station of its own. */
+	REQUIRE(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(20), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1, StationID::Invalid(), true).Succeeded());
+	const StationID b = GetMetroRoadStopAt(RoadTile(20));
+	CHECK(b != a);
+
+	/* Removing the bus tiles leaves a truck station: buses can no longer stop there. */
+	REQUIRE(Command<Commands::RemoveMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(18), RoadTile(17)).Succeeded());
+	CHECK_FALSE(Station::Get(a)->facilities.Test(StationFacility::BusStop));
+	CHECK(Station::Get(a)->facilities.Test(StationFacility::TruckStop));
+	CHECK(Station::Get(a)->metro_road_stop.tile == RoadTile(19));
+	CHECK(Station::Get(a)->metro_road_stop.w == 1);
+	CHECK_FALSE(CanVehicleUseStation(bus, Station::Get(a)));
+	CHECK(CanVehicleUseStation(bus, Station::Get(b)));
 	ValidateMetroRoadAfterLoad();
 }

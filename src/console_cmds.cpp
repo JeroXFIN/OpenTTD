@@ -3029,13 +3029,14 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro line <x1> <y1> <x2> <y2>  (straight X or Y axis run of track)");
 		IConsolePrint(CC_HELP, "  metro portal <x> <y> <ne|se|sw|nw>  (on flat surface rail, ramp descends that way)    metro unportal <x> <y>");
 		IConsolePrint(CC_HELP, "  metro signal <x> <y> <trackdir 0-13> [oneway|block]    metro unsignal <x> <y> <trackdir>");
-		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length>    metro unstation <x> <y> [keeprail]");
+		IConsolePrint(CC_HELP, "  metro station <x> <y> <x|y> <length> [adjacent]    metro unstation <x> <y> [<x2> <y2>] [keeprail]");
 		IConsolePrint(CC_HELP, "  metro convert <x1> <y1> <x2> <y2> <rail|elrail|monorail|maglev>  (convert underground rail in the area)");
 		IConsolePrint(CC_HELP, "  metro demo [<x> <y>]  (build a working demo line with two stations and a train, next to a town if no tile is given)");
 		IConsolePrint(CC_HELP, "  metro roaddemo|tramdemo [<x> <y>]  (the same with an underground road or tramway, two stops and a bus or tram)");
 		IConsolePrint(CC_HELP, "  metro road <x1> <y1> <x2> <y2> [tram]    metro unroad <x1> <y1> <x2> <y2> [tram]  (straight run of underground road)");
 		IConsolePrint(CC_HELP, "  metro roadportal <x> <y> <ne|se|sw|nw>  (on flat surface road)    metro unroadportal <x> <y>");
-		IConsolePrint(CC_HELP, "  metro roadstop <x> <y> <x|y> <length> [bus|truck] [tram]    metro unroadstop <x> <y>");
+		IConsolePrint(CC_HELP, "  metro roadstop <x> <y> <x|y> <length> [bus|truck] [tram] [adjacent]    metro unroadstop <x> <y> [<x2> <y2>]");
+		IConsolePrint(CC_HELP, "  Stations join a station of yours on or next to them; 'adjacent' builds a separate one.");
 		IConsolePrint(CC_HELP, "  metro roaddemolish <x1> <y1> <x2> <y2>  (remove underground road, stops and portals in the area, as the toolbar does)");
 		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
 		IConsolePrint(CC_HELP, "  metro view [on|off]  (switch between the surface and the underground view)");
@@ -3134,7 +3135,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		}
 		RoadType roadtype = has_word("tram") ? _last_built_tramtype : _last_built_roadtype;
 		RoadStopType type = has_word("truck") ? RoadStopType::Truck : RoadStopType::Bus;
-		Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroConsole, *tile, roadtype, type, axis, static_cast<uint8_t>(*length));
+		Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroConsole, *tile, roadtype, type, axis, static_cast<uint8_t>(*length), StationID::Invalid(), has_word("adjacent"));
 		return true;
 	}
 
@@ -3149,7 +3150,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 	if (StrEqualsIgnoreCase(action, "unroadstop")) {
 		auto tile = tile_at(2);
 		if (!tile.has_value()) return false;
-		Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, *tile);
+		Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, tile_at(4).value_or(*tile), *tile);
 		return true;
 	}
 
@@ -3279,15 +3280,14 @@ static bool ConMetro(std::span<std::string_view> argv)
 		} else {
 			return false;
 		}
-		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroConsole, *tile, _last_built_railtype, axis, static_cast<uint8_t>(*length));
+		Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroConsole, *tile, _last_built_railtype, axis, static_cast<uint8_t>(*length), StationID::Invalid(), has_word("adjacent"));
 		return true;
 	}
 
 	if (StrEqualsIgnoreCase(action, "unstation")) {
 		auto tile = tile_at(2);
 		if (!tile.has_value()) return false;
-		bool keep_rail = argv.size() > 4 && StrEqualsIgnoreCase(argv[4], "keeprail");
-		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, *tile, keep_rail);
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcMetroConsole, tile_at(4).value_or(*tile), *tile, has_word("keeprail"));
 		return true;
 	}
 

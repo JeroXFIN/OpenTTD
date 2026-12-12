@@ -48,6 +48,7 @@
 #include "../vehicle_cmd.h"
 #include "../water.h"
 #include "../water_map.h"
+#include "../table/strings.h"
 #include "mock_environment.h"
 
 #include "metro_test_util.h"
@@ -965,7 +966,7 @@ struct PassengerFixture : MetroFixture {
 	StationID BuildPlatform(uint x, uint8_t length)
 	{
 		TileIndex tile = TrackTile(x);
-		REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, tile, RAILTYPE_RAIL, Axis::X, length).Succeeded());
+		REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, tile, RAILTYPE_RAIL, Axis::X, length, StationID::Invalid(), false).Succeeded());
 		const StationID station = GetRailStationAt(Underground(x));
 		REQUIRE(Station::IsValidID(station));
 		return station;
@@ -1066,11 +1067,15 @@ TEST_CASE("Scheduled underground trains carry town passengers for native revenue
 	REQUIRE(paid);
 	const size_t nearby_count = fixture.west_town->stations_near.size();
 	REQUIRE(fixture.west_town->stations_near.contains(Station::Get(a)));
-	for (int i = 0; i < 4000 && Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), true).Failed(); ++i) {
+	for (int i = 0; i < 4000 && Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(16), TrackTile(15), true).Failed(); ++i) {
 		CallVehicleTicks();
 	}
-	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), true).Succeeded());
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(16), TrackTile(15), true).Succeeded());
 	CHECK(fixture.west_town->stations_near.size() + 1 == nearby_count);
+	/* Like a surface station, the empty station stays a while as a sign before it is deleted with its orders. */
+	CHECK_FALSE(Station::Get(a)->IsInUse());
+	CHECK(train->GetOrder(0)->GetDestination() == a);
+	delete Station::Get(a);
 	CHECK(train->GetOrder(0)->IsType(OT_DUMMY));
 	CHECK(train->GetOrder(1)->GetDestination() == b);
 	CHECK(GetAcceptanceMask(Station::Get(b)).Test(fixture.passengers));
@@ -1127,9 +1132,9 @@ TEST_CASE("Metro platform stopping follows the ordered layer and platform length
 	}
 	CHECK_FALSE(Station::Get(order == surface ? underground : surface)->had_vehicle_of_type.Test(StationVehicleType::Train));
 	if (order == underground) {
-		CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(22), true).Failed());
+		CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(22), TrackTile(22), true).Failed());
 	} else {
-		REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(22), true).Succeeded());
+		REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(23), TrackTile(22), true).Succeeded());
 		CHECK(GetRailStationAt({TrackTile(22)}) == surface);
 		CHECK(Station::Get(surface)->loading_vehicles.front() == train);
 	}
@@ -1140,7 +1145,7 @@ TEST_CASE("Projected catchment tracks new houses and station demolition", "[metr
 	PassengerFixture fixture;
 	_settings_game.station.modified_catchment = GENERATE(false, true);
 	const auto start_tiles = Company::Get(METRO_OWNER)->infrastructure.station;
-	const auto quote = Command<Commands::BuildMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), RAILTYPE_RAIL, Axis::X, 1);
+	const auto quote = Command<Commands::BuildMetroStation>::Do(DoCommandFlag::QueryCost, TrackTile(15), RAILTYPE_RAIL, Axis::X, 1, StationID::Invalid(), false);
 	REQUIRE(quote.Succeeded());
 	CHECK(Station::GetNumItems() == 0);
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles);
@@ -1170,9 +1175,13 @@ TEST_CASE("Projected catchment tracks new houses and station demolition", "[metr
 
 	Train *train = AssembleConsist(TrackTile(3), DiagDirection::SW, 0);
 	InsertStationOrder(train, 0, id);
-	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), true).Succeeded());
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(15), true).Succeeded());
+	CHECK_FALSE(station->IsInUse());
+	CHECK_FALSE(station->facilities.Test(StationFacility::Train));
+	CHECK(station->metro_platform.IsEmpty());
+	CHECK_FALSE(station->TileIsInCatchment(TileXY(15, ROW + 2)));
+	delete station;
 	CHECK(train->GetOrder(0)->IsType(OT_DUMMY));
-	CHECK_FALSE(Station::IsValidID(id));
 	CHECK(GetRailStationAt(Underground(15)) == StationID::Invalid());
 	CHECK(GetMetroTrackBits(Underground(15)) == Track::X);
 	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles);
@@ -1184,11 +1193,11 @@ TEST_CASE("Metro platform ownership and station infrastructure survive company t
 	StationID id = fixture.BuildPlatform(15, 2);
 	const TileIndex fresh = TileXY(32, ROW + 8);
 	const TileIndex fresh_end = TileXY(32, ROW + 9);
-	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, fresh, RAILTYPE_RAIL, Axis::Y, 2).Succeeded());
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, fresh, RAILTYPE_RAIL, Axis::Y, 2, StationID::Invalid(), false).Succeeded());
 	RailLocation fresh_rail{fresh_end, RailLayer::Underground};
 	CHECK(GetRailPlatformLength(fresh_rail) == 2);
 	CHECK(GetMetroTrackBits(fresh_rail) == Track::Y);
-	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, fresh_end, false).Succeeded());
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, fresh_end, fresh, false).Succeeded());
 	CHECK_FALSE(HasMetroTrack(fresh));
 	CHECK_FALSE(HasMetroTrack(fresh_end));
 
@@ -1201,7 +1210,7 @@ TEST_CASE("Metro platform ownership and station infrastructure survive company t
 	CHECK(GetMetroRailOwner(Underground(15)) == buyer->index);
 	CHECK(buyer->infrastructure.station == 2);
 	CHECK(buyer->infrastructure.rail[RAILTYPE_RAIL] == rail_units);
-	CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), false).Failed());
+	CHECK(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(15), false).Failed());
 
 	ChangeOwnershipOfCompanyItems(buyer->index, INVALID_OWNER);
 	CHECK_FALSE(Station::IsValidID(id));
@@ -1399,4 +1408,87 @@ TEST_CASE("Underground track takes every rail type and converts like surface tra
 	PlaceMovingEngine(train, Underground(20), 8);
 	CHECK(train->GetCurrentRailType() == RAILTYPE_MAGLEV);
 	CHECK(train->GetLayerRailType() == RAILTYPE_MAGLEV);
+}
+
+TEST_CASE("Underground platforms join, extend and leave stations like surface platforms", "[metro]")
+{
+	PassengerFixture fixture;
+	const auto start_tiles = Company::Get(METRO_OWNER)->infrastructure.station;
+	const StationID a = fixture.BuildPlatform(15, 2);
+
+	/* A platform built on in line joins the station as one longer platform. */
+	CHECK(fixture.BuildPlatform(17, 2) == a);
+	CHECK(GetRailPlatformLength(Underground(15)) == 4);
+	CHECK(Station::Get(a)->metro_platform.tile == TrackTile(15));
+	CHECK(Station::Get(a)->metro_platform.w == 4);
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles + 4);
+
+	/* A surface platform over it joins the same station; the station keeps its trains when the surface part goes. */
+	REQUIRE(Command<Commands::BuildRailStation>::Do(DoCommandFlag::Execute, TrackTile(17), RAILTYPE_RAIL, Axis::X, 1, 3,
+		StationClassID{0}, 0, StationID::Invalid(), false).Succeeded());
+	CHECK(GetRailStationAt({TrackTile(19)}) == a);
+	CHECK(GetRailPlatformLength({TrackTile(17)}) == 3);
+	CHECK(Station::Get(a)->GetTileArea(StationType::Rail).w == 5);
+	REQUIRE(Command<Commands::RemoveFromRailStation>::Do(DoCommandFlag::Execute, TrackTile(17), TrackTile(19), true).Succeeded());
+	CHECK(Station::Get(a)->train_station.IsEmpty());
+	CHECK(Station::Get(a)->facilities.Test(StationFacility::Train));
+	CHECK(Station::Get(a)->IsInUse());
+	CHECK(Station::Get(a)->spread.tile == TrackTile(15));
+	CHECK(Station::Get(a)->spread.w == 4);
+
+	/* Removing tiles shortens the platform and shrinks the station's bounds. */
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(15), TrackTile(15), true).Succeeded());
+	CHECK(GetRailPlatformLength(Underground(16)) == 3);
+	CHECK(Station::Get(a)->metro_platform.tile == TrackTile(16));
+	CHECK(Station::Get(a)->metro_platform.w == 3);
+	CHECK(Station::Get(a)->spread.tile == TrackTile(16));
+	CHECK(Company::Get(METRO_OWNER)->infrastructure.station == start_tiles + 3);
+
+	/* With Ctrl a part next to a station is a station of its own, and the platforms stay apart. */
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, TrackTile(19), RAILTYPE_RAIL, Axis::X, 1, StationID::Invalid(), true).Succeeded());
+	const StationID c = GetRailStationAt(Underground(19));
+	REQUIRE(Station::IsValidID(c));
+	CHECK(c != a);
+	CHECK(GetRailPlatformLength(Underground(18)) == 3);
+	CHECK(GetRailPlatformLength(Underground(19)) == 1);
+
+	/* A part touching two stations cannot tell which to join. */
+	CHECK(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, TileXY(18, ROW + 1), RAILTYPE_RAIL, Axis::Y, 1, StationID::Invalid(), false).GetErrorMessage() == STR_ERROR_ADJOINS_MORE_THAN_ONE_EXISTING);
+
+	/* Picking a station joins it from a distance, when the setting allows. */
+	_settings_game.station.distant_join_stations = false;
+	CHECK(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, TileXY(22, ROW + 3), RAILTYPE_RAIL, Axis::Y, 2, a, true).Failed());
+	_settings_game.station.distant_join_stations = true;
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, TileXY(22, ROW + 3), RAILTYPE_RAIL, Axis::Y, 2, a, true).Succeeded());
+	CHECK(GetRailStationAt({TileXY(22, ROW + 4), RailLayer::Underground}) == a);
+	CHECK(Station::Get(a)->metro_platform.h == 5);
+
+	/* A removed station stays a while, and a new part close by takes it back. */
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(19), TrackTile(19), true).Succeeded());
+	CHECK_FALSE(Station::Get(c)->IsInUse());
+	CHECK_FALSE(Station::Get(c)->facilities.Test(StationFacility::Train));
+	REQUIRE(Command<Commands::BuildMetroStation>::Do(DoCommandFlag::Execute, TrackTile(19), RAILTYPE_RAIL, Axis::X, 1, StationID::Invalid(), true).Succeeded());
+	CHECK(GetRailStationAt(Underground(19)) == c);
+	CHECK(Station::Get(c)->IsInUse());
+
+	ValidateMetroRailAfterLoad();
+}
+
+TEST_CASE("A surface platform joins the underground station below it, unless built with Ctrl", "[metro]")
+{
+	PassengerFixture fixture;
+	const StationID below = fixture.BuildPlatform(20, 2);
+	const bool adjacent = GENERATE(false, true);
+	REQUIRE(Command<Commands::BuildRailStation>::Do(DoCommandFlag::Execute, TrackTile(20), RAILTYPE_RAIL, Axis::X, 1, 2,
+		StationClassID{0}, 0, StationID::Invalid(), adjacent).Succeeded());
+	const StationID above = GetRailStationAt({TrackTile(20)});
+	CHECK((above == below) == !adjacent);
+
+	/* Removing the underground part of a shared station leaves the surface platform in use. */
+	REQUIRE(Command<Commands::RemoveMetroStation>::Do(DoCommandFlag::Execute, TrackTile(21), TrackTile(20), true).Succeeded());
+	CHECK(Station::Get(above)->IsInUse());
+	CHECK(Station::Get(above)->facilities.Test(StationFacility::Train));
+	CHECK(Station::Get(above)->metro_platform.IsEmpty());
+	CHECK(Station::Get(above)->spread.tile == TrackTile(20));
+	if (adjacent) CHECK_FALSE(Station::Get(below)->IsInUse());
 }

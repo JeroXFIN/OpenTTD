@@ -596,12 +596,13 @@ public:
 
 	RoadStop *GetPrimaryRoadStop(const RoadVehicle *v) const;
 
-	TileArea metro_platform{}; ///< Projected bounds of a straight underground train platform.
-	TileArea metro_road_stop{}; ///< Projected bounds of a straight underground drive-through road stop.
-	RoadStopType metro_road_stop_type = RoadStopType::Bus; ///< Whether the underground road stop is for buses or trucks.
+	TileArea metro_platform{}; ///< Projected bounds of the station's underground train platforms; other tiles may lie inside.
+	TileArea metro_road_stop{}; ///< Projected bounds of the station's underground drive-through road stops; other tiles may lie inside.
+	RoadStopType metro_road_stop_type = RoadStopType::Bus; ///< Kind of the underground road stop built last; each stop tile knows its own kind.
 
-	/** Whether this station is underground, and so cannot be joined with surface parts. */
+	/** Whether this station has any part underground. */
 	bool HasMetroStop() const { return !this->metro_platform.IsEmpty() || !this->metro_road_stop.IsEmpty(); }
+	bool HasMetroRoadStop(RoadStopType type) const;
 
 	RoadStop *bus_stops = nullptr; ///< All the road stops
 	TileArea bus_station{}; ///< Tile area the bus 'station' part covers

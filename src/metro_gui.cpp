@@ -40,6 +40,7 @@
 #include "sprite.h"
 #include "station_base.h"
 #include "station_func.h"
+#include "station_gui.h"
 #include "tile_cmd.h"
 #include "tilehighlight_func.h"
 #include "train.h"
@@ -547,6 +548,27 @@ static void RemovePortalAt(TileIndex tile)
 	Command<Commands::RemoveMetroPortal>::Post(STR_ERROR_CAN_T_REMOVE_RAILROAD_TRACK, CcPlaySound_CONSTRUCTION_RAIL, tile);
 }
 
+/**
+ * The straight platform of one station that runs through a tile.
+ * @param tile A platform tile.
+ * @return The platform's tiles.
+ */
+static TileArea GetMetroPlatformRun(TileIndex tile)
+{
+	TileArea run(tile, 1, 1);
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell == nullptr || cell->station == StationID::Invalid()) return run;
+	const DiagDirection end = TrackdirToExitdir(TrackToTrackdir(FindFirstTrack(cell->tracks)));
+	for (DiagDirection dir : {end, ReverseDiagDir(end)}) {
+		for (TileIndex next = AddTileIndexDiffCWrap(tile, TileIndexDiffCByDiagDir(dir)); next != INVALID_TILE; next = AddTileIndexDiffCWrap(next, TileIndexDiffCByDiagDir(dir))) {
+			const MetroCell *other = GetMetroCell(next);
+			if (other == nullptr || other->station != cell->station || other->tracks != cell->tracks) break;
+			run.Add(next);
+		}
+	}
+	return run;
+}
+
 /** Remove whatever metro object is on a single tile. */
 static void RemoveAt(TileIndex tile, Track track)
 {
@@ -564,7 +586,9 @@ static void RemoveAt(TileIndex tile, Track track)
 		return;
 	}
 	if (cell->station != StationID::Invalid()) {
-		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, false);
+		/* Demolishing a platform tile takes the whole platform and its track, as on the surface. */
+		const TileArea run = GetMetroPlatformRun(tile);
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, TileAddXY(run.tile, run.w - 1, run.h - 1), run.tile, false);
 		return;
 	}
 	if (cell->signals.Any()) {
@@ -613,16 +637,8 @@ void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool r
 {
 	TileArea area(start, end);
 	if (remove) {
-		/* One command per underground station in the area, keeping the track like surface station removal. */
-		std::vector<StationID> seen;
-		for (TileIndex tile : area) {
-			const MetroCell *cell = GetMetroCell(tile);
-			if (cell == nullptr || cell->station == StationID::Invalid()) continue;
-			if (std::ranges::find(seen, cell->station) != seen.end()) continue;
-			seen.push_back(cell->station);
-			Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, true);
-		}
-		if (seen.empty()) Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, area.tile, true);
+		/* Remove the platform tiles in the area, keeping the track like surface station removal. */
+		Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_RAIL, end, start, true);
 		return;
 	}
 	Axis axis;
@@ -634,8 +650,18 @@ void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool r
 		const MetroCell *cell = GetMetroCell(area.tile);
 		axis = cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
 	}
-	uint length = std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX);
-	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, railtype, axis, static_cast<uint8_t>(length));
+	const uint8_t length = static_cast<uint8_t>(std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX));
+	const TileIndex tile = area.tile;
+	const bool adjacent = IsCtrlPressed();
+
+	/* Like a surface station: join what is next to it, or with Ctrl pick the station to join or build a separate one. */
+	auto proc = [=](bool test, StationID to_join) -> bool {
+		if (test) {
+			return Command<Commands::BuildMetroStation>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildMetroStation>()), tile, railtype, axis, length, StationID::Invalid(), adjacent).Succeeded();
+		}
+		return Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, tile, railtype, axis, length, to_join, adjacent);
+	};
+	ShowSelectStationIfNeeded(TileArea(tile, axis == Axis::X ? length : 1, axis == Axis::Y ? length : 1), proc);
 }
 
 /**
@@ -663,15 +689,17 @@ void PlaceMetroRoadDemolish(TileIndex start, TileIndex end)
 {
 	const TileArea area(start, end);
 	std::set<TileIndex> portals;
-	std::set<StationID> stops;
+	bool stops = false;
 	std::array<RoadType, 2> types{INVALID_ROADTYPE, INVALID_ROADTYPE};
 	for (TileIndex tile : area) {
 		if (IsMetroRoadPortal(tile)) portals.insert(tile);
 		const MetroRoadCell *cell = GetMetroRoadCell(tile);
 		if (cell == nullptr) continue;
 		if (cell->surface_portal != INVALID_TILE) portals.insert(cell->surface_portal);
-		if (cell->station != StationID::Invalid() && stops.insert(cell->station).second) {
-			Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_OTHER, tile);
+		if (cell->station != StationID::Invalid() && !stops) {
+			/* One command takes every stop tile in the area. */
+			stops = true;
+			Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_OTHER, end, start);
 		}
 		for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
 			if (cell->GetType(rtt) != INVALID_ROADTYPE) types[to_underlying(rtt)] = cell->GetType(rtt);
@@ -736,12 +764,7 @@ void PlaceMetroRoadStop(TileIndex start, TileIndex end, RoadType roadtype, RoadS
 {
 	const RoadTypeInfo *rti = GetRoadTypeInfo(roadtype);
 	if (remove) {
-		for (TileIndex tile : TileArea(start, end)) {
-			if (GetMetroRoadStopAt(tile) != StationID::Invalid()) {
-				Command<Commands::RemoveMetroRoadStop>::Post(rti->strings.err_remove_station[stop_type], CcPlaySound_CONSTRUCTION_OTHER, tile);
-				return;
-			}
-		}
+		Command<Commands::RemoveMetroRoadStop>::Post(rti->strings.err_remove_station[stop_type], CcPlaySound_CONSTRUCTION_OTHER, end, start);
 		return;
 	}
 	TileArea area(start, end);
@@ -752,7 +775,18 @@ void PlaceMetroRoadStop(TileIndex start, TileIndex end, RoadType roadtype, RoadS
 		if (cell != nullptr && cell->AllBits() == ROAD_Y) axis = Axis::Y;
 	}
 	const uint8_t length = static_cast<uint8_t>(std::min<uint>(axis == Axis::X ? area.w : area.h, UINT8_MAX));
-	Command<Commands::BuildMetroRoadStop>::Post(rti->strings.err_build_station[stop_type], CcPlaySound_CONSTRUCTION_OTHER, area.tile, roadtype, stop_type, axis, length);
+	const TileIndex tile = area.tile;
+	const bool adjacent = IsCtrlPressed();
+	const StringID error = rti->strings.err_build_station[stop_type];
+
+	/* Like a surface stop: join what is next to it, or with Ctrl pick the station to join or build a separate one. */
+	auto proc = [=](bool test, StationID to_join) -> bool {
+		if (test) {
+			return Command<Commands::BuildMetroRoadStop>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildMetroRoadStop>()), tile, roadtype, stop_type, axis, length, StationID::Invalid(), adjacent).Succeeded();
+		}
+		return Command<Commands::BuildMetroRoadStop>::Post(error, CcPlaySound_CONSTRUCTION_OTHER, tile, roadtype, stop_type, axis, length, to_join, adjacent);
+	};
+	ShowSelectStationIfNeeded(TileArea(tile, axis == Axis::X ? length : 1, axis == Axis::Y ? length : 1), proc);
 }
 
 void PlaceMetroConvertRoad(TileIndex start, TileIndex end, RoadType roadtype, bool diagonal)

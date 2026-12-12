@@ -27,6 +27,7 @@
 #include "core/random_func.hpp"
 #include "linkgraph/linkgraph.h"
 #include "linkgraph/linkgraphschedule.h"
+#include "metro_road.h"
 
 #include "table/strings.h"
 
@@ -351,7 +352,11 @@ uint Station::GetCatchmentRadius() const
 		if (this->bus_stops != nullptr) ret = std::max<uint>(ret, CA_BUS);
 		if (this->truck_stops != nullptr) ret = std::max<uint>(ret, CA_TRUCK);
 		if (!this->train_station.IsEmpty() || !this->metro_platform.IsEmpty()) ret = std::max<uint>(ret, CA_TRAIN);
-		if (!this->metro_road_stop.IsEmpty()) ret = std::max<uint>(ret, this->metro_road_stop_type == RoadStopType::Bus ? CA_BUS : CA_TRUCK);
+		if (!this->metro_road_stop.IsEmpty()) {
+			/* Underground stops are of the kinds the station has a facility for. */
+			if (this->facilities.Test(StationFacility::BusStop)) ret = std::max<uint>(ret, CA_BUS);
+			if (this->facilities.Test(StationFacility::TruckStop)) ret = std::max<uint>(ret, CA_TRUCK);
+		}
 		if (!this->ship_station.IsEmpty()) ret = std::max<uint>(ret, CA_DOCK);
 		if (!this->airport.IsEmpty()) ret = std::max<uint>(ret, this->airport.GetSpec()->catchment);
 	} else {
@@ -487,14 +492,17 @@ void Station::RecomputeCatchment(bool no_clear_nearby_lists)
 		for (TileIndex tile2 : ta2) this->catchment_tiles.Add(tile2);
 	}
 
+	/* The bounds of the underground parts may cover tiles of other stations. */
 	for (TileIndex tile : this->metro_platform) {
+		if (GetRailStationAt({tile, RailLayer::Underground}) != this->index) continue;
 		for (TileIndex covered : TileArea(tile, 1, 1).Expand(_settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED)) {
 			this->catchment_tiles.Add(covered);
 		}
 	}
-	const uint road_stop_radius = !_settings_game.station.modified_catchment ? CA_UNMODIFIED : this->metro_road_stop_type == RoadStopType::Bus ? CA_BUS : CA_TRUCK;
 	for (TileIndex tile : this->metro_road_stop) {
-		for (TileIndex covered : TileArea(tile, 1, 1).Expand(road_stop_radius)) {
+		if (GetMetroRoadStopAt(tile) != this->index) continue;
+		const uint radius = !_settings_game.station.modified_catchment ? CA_UNMODIFIED : GetMetroRoadStopType(tile) == RoadStopType::Bus ? CA_BUS : CA_TRUCK;
+		for (TileIndex covered : TileArea(tile, 1, 1).Expand(radius)) {
 			this->catchment_tiles.Add(covered);
 		}
 	}

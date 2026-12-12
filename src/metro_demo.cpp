@@ -222,17 +222,17 @@ static void PostDemoStep()
 			break;
 		case 7:
 			if (_demo.roadtype != INVALID_ROADTYPE) {
-				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_A), _demo.roadtype, RoadStopType::Bus, Axis::X, 2);
+				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_A), _demo.roadtype, RoadStopType::Bus, Axis::X, 2, StationID::Invalid(), false);
 				break;
 			}
-			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), RAILTYPE_RAIL, Axis::X, DEMO_STATION_A_LENGTH);
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_A), RAILTYPE_RAIL, Axis::X, DEMO_STATION_A_LENGTH, StationID::Invalid(), false);
 			break;
 		case 8:
 			if (_demo.roadtype != INVALID_ROADTYPE) {
-				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_B), _demo.roadtype, RoadStopType::Bus, Axis::X, 2);
+				sent = Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroDemoStep, at(DEMO_STATION_B), _demo.roadtype, RoadStopType::Bus, Axis::X, 2, StationID::Invalid(), false);
 				break;
 			}
-			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), RAILTYPE_RAIL, Axis::X, DEMO_STATION_B_LENGTH);
+			sent = Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcMetroDemoStep, at(DEMO_STATION_B), RAILTYPE_RAIL, Axis::X, DEMO_STATION_B_LENGTH, StationID::Invalid(), false);
 			break;
 		case 9: {
 			if (_demo.roadtype != INVALID_ROADTYPE) {

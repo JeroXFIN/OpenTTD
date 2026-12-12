@@ -2251,19 +2251,18 @@ static void AddNearbyStation(TileIndex tile, TileArea *ctx)
 		}
 	}
 
-	/* Check if own station and if we stay within station spread */
-	if (!IsTileType(tile, TileType::Station)) return;
+	/* Check if own station and if we stay within station spread; stations may have parts on the surface and underground. */
+	const auto [platform, road_stop] = GetMetroStationsAt(tile);
+	for (StationID sid : {IsTileType(tile, TileType::Station) ? GetStationIndex(tile) : StationID::Invalid(), platform, road_stop}) {
+		/* No station, or (likely) a waypoint */
+		if (sid == StationID::Invalid() || !T::IsValidID(sid)) continue;
 
-	StationID sid = GetStationIndex(tile);
+		const BaseStation *st = BaseStation::Get(sid);
+		if (st->owner != _local_company || std::ranges::find(_stations_nearby_list, sid) != _stations_nearby_list.end()) continue;
 
-	/* This station is (likely) a waypoint */
-	if (!T::IsValidID(sid)) return;
-
-	const BaseStation *st = BaseStation::Get(sid);
-	if (st->owner != _local_company || std::ranges::find(_stations_nearby_list, sid) != _stations_nearby_list.end()) return;
-
-	if (CheckStationSpread(st->spread, *ctx).Succeeded()) {
-		_stations_nearby_list.push_back(sid);
+		if (CheckStationSpread(st->spread, *ctx).Succeeded()) {
+			_stations_nearby_list.push_back(sid);
+		}
 	}
 }
 

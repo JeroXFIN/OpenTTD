@@ -988,10 +988,13 @@ void ValidateMetroRailAfterLoad()
 
 	for (Station *station : Station::Iterate()) {
 		if (station->metro_platform.IsEmpty()) continue;
+		/* The bounds may cover tiles of other stations, but not none of the station's own. */
+		bool any = false;
 		for (TileIndex tile : station->metro_platform) {
 			const MetroCell *cell = FindMetroCell(tile);
-			if (cell == nullptr || cell->station != station->index) SlErrorCorrupt("Metro station without platform cells");
+			if (cell != nullptr && cell->station == station->index) any = true;
 		}
+		if (!any) SlErrorCorrupt("Metro station without platform cells");
 		station->spread.Add(station->metro_platform);
 	}
 
