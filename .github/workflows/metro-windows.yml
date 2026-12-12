@@ -30,7 +30,7 @@ jobs:
         mkdir -p "C:/Users/Public/Documents/OpenTTD/baseset"
         cd "C:/Users/Public/Documents/OpenTTD/baseset"
         curl -L https://cdn.openttd.org/opengfx-releases/0.6.0/opengfx-0.6.0-all.zip -o opengfx-all.zip
-        unzip opengfx-all.zip
+        7z x -y opengfx-all.zip
         rm -f opengfx-all.zip
 
     - name: Install MSVC problem matcher
