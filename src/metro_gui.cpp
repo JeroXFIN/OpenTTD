@@ -51,6 +51,8 @@
 #include "table/sprites.h"
 #include "table/strings.h"
 
+#include <set>
+
 #include "safeguards.h"
 
 static bool _metro_view = false; ///< Local view state: draw the underground layer instead of the surface.
@@ -653,33 +655,50 @@ void PlaceMetroRoad(TileIndex start, TileIndex end, RoadType roadtype, Axis axis
 	}
 }
 
-/** Remove whatever underground road there is on a tile: its portal, its stop, or its road and tramway. */
-static void RemoveMetroRoadAt(TileIndex tile)
-{
-	if (IsMetroRoadPortal(tile)) {
-		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, tile);
-		return;
-	}
-	const MetroRoadCell *cell = GetMetroRoadCell(tile);
-	if (cell == nullptr) return;
-	if (cell->surface_portal != INVALID_TILE) {
-		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, cell->surface_portal);
-		return;
-	}
-	if (cell->station != StationID::Invalid()) {
-		Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_OTHER, tile);
-		return;
-	}
-	for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
-		if (cell->GetBits(rtt).Any()) {
-			Command<Commands::RemoveMetroRoad>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, tile, rtt, cell->GetBits(rtt));
-		}
-	}
-}
-
+/**
+ * Remove the underground road in an area: each portal and stop once, then the road in one command per row and column,
+ * so a large drag does not flood a multiplayer server with commands.
+ */
 void PlaceMetroRoadDemolish(TileIndex start, TileIndex end)
 {
-	for (TileIndex tile : TileArea(start, end)) RemoveMetroRoadAt(tile);
+	const TileArea area(start, end);
+	std::set<TileIndex> portals;
+	std::set<StationID> stops;
+	std::array<RoadType, 2> types{INVALID_ROADTYPE, INVALID_ROADTYPE};
+	for (TileIndex tile : area) {
+		if (IsMetroRoadPortal(tile)) portals.insert(tile);
+		const MetroRoadCell *cell = GetMetroRoadCell(tile);
+		if (cell == nullptr) continue;
+		if (cell->surface_portal != INVALID_TILE) portals.insert(cell->surface_portal);
+		if (cell->station != StationID::Invalid() && stops.insert(cell->station).second) {
+			Command<Commands::RemoveMetroRoadStop>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, CcPlaySound_CONSTRUCTION_OTHER, tile);
+		}
+		for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
+			if (cell->GetType(rtt) != INVALID_ROADTYPE) types[to_underlying(rtt)] = cell->GetType(rtt);
+		}
+	}
+	for (TileIndex portal : portals) {
+		Command<Commands::RemoveMetroRoadPortal>::Post(STR_ERROR_CAN_T_REMOVE_ROAD_FROM, CcPlaySound_CONSTRUCTION_OTHER, portal);
+	}
+
+	const uint x0 = TileX(area.tile), y0 = TileY(area.tile);
+	for (RoadType type : types) {
+		if (type == INVALID_ROADTYPE) continue;
+		const StringID error = GetRoadTypeInfo(type)->strings.err_remove_road;
+		auto remove_line = [&](TileIndex from, TileIndex to, Axis axis) {
+			/* Only send a command for a line that has pieces along it. */
+			for (TileIndex tile : TileArea(from, to)) {
+				const MetroRoadCell *cell = GetMetroRoadCell(tile);
+				if (cell == nullptr || cell->downhill != DiagDirection::Invalid || cell->station != StationID::Invalid()) continue;
+				if (cell->GetBits(GetRoadTramType(type)).Any(AxisToRoadBits(axis))) {
+					Command<Commands::RemoveMetroRoadLong>::Post(error, CcPlaySound_CONSTRUCTION_OTHER, to, from, type, axis, false, true);
+					return;
+				}
+			}
+		};
+		for (uint y = y0; y < y0 + area.h; y++) remove_line(TileXY(x0, y), TileXY(x0 + area.w - 1, y), Axis::X);
+		for (uint x = x0; x < x0 + area.w; x++) remove_line(TileXY(x, y0), TileXY(x, y0 + area.h - 1), Axis::Y);
+	}
 }
 
 void PlaceMetroRoadPortal(TileIndex tile, RoadType roadtype, bool remove)

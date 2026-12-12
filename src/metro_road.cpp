@@ -56,7 +56,8 @@ bool IsDryRoadCoordinate(TileIndex tile)
 
 void AdjustRoadInfrastructure(Owner owner, RoadType roadtype, int change)
 {
-	if (change == 0 || roadtype == INVALID_ROADTYPE) return;
+	/* Road left behind by a bankrupt company belongs to nobody and is not counted, as on the surface. */
+	if (change == 0 || roadtype == INVALID_ROADTYPE || !Company::IsValidID(owner)) return;
 	auto &road = Company::Get(owner)->infrastructure.road[roadtype];
 	assert(change >= 0 || road >= static_cast<uint>(-change));
 	if (change < 0) {
@@ -65,6 +66,12 @@ void AdjustRoadInfrastructure(Owner owner, RoadType roadtype, int change)
 		road += change;
 	}
 	DirtyCompanyInfrastructureWindows(owner);
+}
+
+/** As for surface road, anyone may change underground road that belongs to nobody. */
+CommandCost CheckMetroRoadOwnership(Owner owner)
+{
+	return owner == OWNER_NONE ? CommandCost() : CheckOwnership(owner);
 }
 
 /** Whether a road vehicle is driving on this underground cell. */
@@ -115,7 +122,7 @@ CommandCost CheckPortalHead(TileIndex tile, DiagDirection direction)
 		if (!PortalBits(direction).All(bits)) return CommandCost(STR_ERROR_SITE_UNSUITABLE_FOR_TUNNEL);
 		Owner owner = GetRoadOwner(tile, rtt);
 		if (owner != OWNER_TOWN && owner != OWNER_NONE) {
-			CommandCost ownership = CheckOwnership(owner);
+			CommandCost ownership = CheckMetroRoadOwnership(owner);
 			if (ownership.Failed()) return ownership;
 		}
 		any = true;
@@ -303,7 +310,7 @@ CommandCost CmdBuildMetroRoad(DoCommandFlags flags, TileIndex tile, RoadType roa
 	const MetroRoadCell *cell = FindMetroRoadCell(tile);
 	RoadBits existing{};
 	if (cell != nullptr) {
-		CommandCost ownership = CheckOwnership(cell->owner);
+		CommandCost ownership = CheckMetroRoadOwnership(cell->owner);
 		if (ownership.Failed()) return ownership;
 		existing = cell->GetBits(rtt);
 		if (existing.Any() && cell->GetType(rtt) != roadtype) return CommandCost(STR_ERROR_NO_SUITABLE_ROAD);
@@ -319,7 +326,7 @@ CommandCost CmdBuildMetroRoad(DoCommandFlags flags, TileIndex tile, RoadType roa
 		if (target.owner == INVALID_OWNER) target.owner = _current_company;
 		target.bits[to_underlying(rtt)].Set(added);
 		target.types[to_underlying(rtt)] = roadtype;
-		AdjustRoadInfrastructure(_current_company, roadtype, added.Count());
+		AdjustRoadInfrastructure(target.owner, roadtype, added.Count());
 		MarkTileDirtyByTile(tile);
 	}
 	return cost;
@@ -330,7 +337,7 @@ CommandCost CmdRemoveMetroRoad(DoCommandFlags flags, TileIndex tile, RoadTramTyp
 	if (!Company::IsValidID(_current_company) || (rtt != RoadTramType::Road && rtt != RoadTramType::Tram) || bits.None() || !IsRoadCoordinate(tile)) return CMD_ERROR;
 	const MetroRoadCell *cell = FindMetroRoadCell(tile);
 	if (cell == nullptr || !cell->GetBits(rtt).Any(bits)) return CommandCost(STR_ERROR_THERE_IS_NO_ROAD);
-	CommandCost ownership = CheckOwnership(cell->owner);
+	CommandCost ownership = CheckMetroRoadOwnership(cell->owner);
 	if (ownership.Failed()) return ownership;
 	if (cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	if (cell->station != StationID::Invalid()) return CommandCost(STR_ERROR_MUST_REMOVE_ROAD_STOP_FIRST);
@@ -502,7 +509,7 @@ CommandCost CmdRemoveMetroRoadPortal(DoCommandFlags flags, TileIndex tile)
 	if (it == _metro_road_portals.end()) return CommandCost(STR_ERROR_THERE_IS_NO_ROAD);
 	const MetroPortal portal = it->second;
 	Owner owner = _metro_road_cells.at(portal.underground).owner;
-	CommandCost ownership = CheckOwnership(owner);
+	CommandCost ownership = CheckMetroRoadOwnership(owner);
 	if (ownership.Failed()) return ownership;
 
 	if (HasSurfaceRoadVehicle(tile)) return CommandCost(STR_ERROR_ROAD_VEHICLE_IN_THE_WAY);
@@ -543,7 +550,7 @@ CommandCost CmdConvertMetroRoad(DoCommandFlags flags, TileIndex tile, TileIndex 
 		if (cell == nullptr) continue;
 		RoadType from = cell->GetType(rtt);
 		if (from == INVALID_ROADTYPE || from == totype) continue;
-		if (cell->owner != _current_company) {
+		if (cell->owner != _current_company && cell->owner != OWNER_NONE) {
 			error = CheckOwnership(cell->owner);
 			continue;
 		}
@@ -569,10 +576,14 @@ CommandCost CheckMetroRoadStopTile(TileIndex tile, RoadType roadtype, Axis axis)
 {
 	if (!IsDryRoadCoordinate(tile)) return CommandCost(STR_ERROR_SITE_UNSUITABLE);
 	if (HasMetroTrack(tile)) return CommandCost(STR_ERROR_MUST_REMOVE_RAILROAD_TRACK);
+	/* Nothing underground may be built below a portal head or along a ramp. */
+	if (IsMetroPortalFootprint(tile) || IsMetroRampOrPortal(tile)) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	const MetroRoadCell *cell = FindMetroRoadCell(tile);
 	const RoadTramType rtt = GetRoadTramType(roadtype);
 	if (cell == nullptr) return {ExpensesType::Construction, (RoadBuildCost(roadtype) + _price[Price::BuildTunnel] / 2) * 2};
-	CommandCost ownership = CheckOwnership(cell->owner);
+	/* A stop and the road under it have one owner, so road that belongs to nobody cannot carry one. */
+	if (cell->owner == OWNER_NONE) return CommandCost(STR_ERROR_SITE_UNSUITABLE);
+	CommandCost ownership = CheckMetroRoadOwnership(cell->owner);
 	if (ownership.Failed()) return ownership;
 	if (cell->downhill != DiagDirection::Invalid) return CommandCost(STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
 	if (cell->station != StationID::Invalid()) return CommandCost(STR_ERROR_MUST_REMOVE_ROAD_STOP_FIRST);
@@ -611,10 +622,15 @@ void ChangeMetroRoadOwner(Owner old_owner, Owner new_owner)
 	if (!any) return;
 
 	if (new_owner == INVALID_OWNER) {
-		std::erase_if(_metro_road_portals, [&](const auto &entry) {
-			return _metro_road_cells.at(entry.second.underground).owner == old_owner;
-		});
-		std::erase_if(_metro_road_cells, [&](const auto &entry) { return entry.second.owner == old_owner; });
+		/* As with surface road, the road of a bankrupt company stays for everyone else's vehicles, owned by nobody.
+		 * Its stops go with its stations. */
+		for (auto &[tile, cell] : _metro_road_cells) {
+			if (cell.owner != old_owner) continue;
+			cell.owner = OWNER_NONE;
+			cell.station = StationID::Invalid();
+			cell.stop_type = RoadStopType::Bus;
+			MarkTileDirtyByTile(tile);
+		}
 	} else {
 		for (uint rt = 0; rt < ROADTYPE_END; rt++) {
 			if (units[rt] != 0) AdjustRoadInfrastructure(new_owner, static_cast<RoadType>(rt), units[rt]);
@@ -654,7 +670,7 @@ void ValidateMetroRoadAfterLoad()
 	for (const auto &[tile, cell] : _metro_road_cells) {
 		if (!IsRoadCoordinate(tile)) SlErrorCorrupt("Underground road outside the map");
 		if (cell.AllBits().None() || (cell.AllBits() & ROAD_ALL) != cell.AllBits()) SlErrorCorrupt("Underground road cell without road");
-		if (!Company::IsValidID(cell.owner)) SlErrorCorrupt("Underground road with invalid owner");
+		if (!Company::IsValidID(cell.owner) && cell.owner != OWNER_NONE) SlErrorCorrupt("Underground road with invalid owner");
 		if (HasMetroTrack(tile)) SlErrorCorrupt("Underground road on a metro rail cell");
 		for (RoadTramType rtt : METRO_ROAD_TRAM_TYPES) {
 			RoadType rt = cell.GetType(rtt);

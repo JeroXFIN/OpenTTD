@@ -3036,6 +3036,7 @@ static bool ConMetro(std::span<std::string_view> argv)
 		IConsolePrint(CC_HELP, "  metro road <x1> <y1> <x2> <y2> [tram]    metro unroad <x1> <y1> <x2> <y2> [tram]  (straight run of underground road)");
 		IConsolePrint(CC_HELP, "  metro roadportal <x> <y> <ne|se|sw|nw>  (on flat surface road)    metro unroadportal <x> <y>");
 		IConsolePrint(CC_HELP, "  metro roadstop <x> <y> <x|y> <length> [bus|truck] [tram]    metro unroadstop <x> <y>");
+		IConsolePrint(CC_HELP, "  metro roaddemolish <x1> <y1> <x2> <y2>  (remove underground road, stops and portals in the area, as the toolbar does)");
 		IConsolePrint(CC_HELP, "  metro toolbar  (open the metro construction toolbar)");
 		IConsolePrint(CC_HELP, "  metro view [on|off]  (switch between the surface and the underground view)");
 		IConsolePrint(CC_HELP, "  metro info  (counts and a state hash for comparing clients)");
@@ -3134,6 +3135,14 @@ static bool ConMetro(std::span<std::string_view> argv)
 		RoadType roadtype = has_word("tram") ? _last_built_tramtype : _last_built_roadtype;
 		RoadStopType type = has_word("truck") ? RoadStopType::Truck : RoadStopType::Bus;
 		Command<Commands::BuildMetroRoadStop>::Post(STR_ERROR_CAN_T_BUILD_BUS_STATION, CcMetroConsole, *tile, roadtype, type, axis, static_cast<uint8_t>(*length));
+		return true;
+	}
+
+	if (StrEqualsIgnoreCase(action, "roaddemolish")) {
+		auto start = tile_at(2);
+		auto end = tile_at(4);
+		if (!start.has_value() || !end.has_value()) return false;
+		PlaceMetroRoadDemolish(*start, *end);
 		return true;
 	}
 

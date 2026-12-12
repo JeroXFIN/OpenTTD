@@ -651,9 +651,41 @@ LayeredRoadRoute FindLayeredRoadRoute(CYapfMetroRoad &pathfinder, RailLocation o
 
 } // namespace
 
+/**
+ * Whether a vehicle on the surface could gain anything from the underground road layer on its way:
+ * its destination is an underground stop, or a portal it can use lies roughly between it and its destination.
+ * This keeps the layered search away from the many trips that never go near a portal.
+ */
+static bool MayRouteUnderground(const RoadVehicle *v, const CYapfMetroRoad &pathfinder, TileIndex from)
+{
+	if (pathfinder.dest_station != StationID::Invalid()) {
+		const Station *st = Station::GetIfValid(pathfinder.dest_station);
+		if (st != nullptr && !st->metro_road_stop.IsEmpty()) return true;
+	}
+	if (!IsValidTile(pathfinder.dest_tile)) return false;
+
+	/* A detour through the tunnel can lead a little away from the straight line, so allow some margin. */
+	const uint distance = DistanceManhattan(from, pathfinder.dest_tile);
+	const int margin = static_cast<int>(std::min<uint>(16 + distance / 4, 64));
+	const int min_x = std::min(TileX(from), TileX(pathfinder.dest_tile)) - margin;
+	const int max_x = std::max(TileX(from), TileX(pathfinder.dest_tile)) + margin;
+	const int min_y = std::min(TileY(from), TileY(pathfinder.dest_tile)) - margin;
+	const int max_y = std::max(TileY(from), TileY(pathfinder.dest_tile)) + margin;
+	const RoadTramType rtt = GetRoadTramType(v->roadtype);
+	for (const auto &[surface, portal] : _metro_road_portals) {
+		const int x = TileX(surface);
+		const int y = TileY(surface);
+		if (x < min_x || x > max_x || y < min_y || y > max_y) continue;
+		RoadType type = GetMetroRoadType({portal.underground, RailLayer::Underground}, rtt);
+		if (type != INVALID_ROADTYPE && v->compatible_roadtypes.Test(type)) return true;
+	}
+	return false;
+}
+
 bool YapfRoadVehicleChooseLayeredTrack(const RoadVehicle *v, RailLocation location, TrackdirBits trackdirs, Trackdir &choice, bool &path_found)
 {
 	CYapfMetroRoad pathfinder(v, false, 0);
+	if (location.layer == RailLayer::Surface && !IsVehicleUnderground(v) && !MayRouteUnderground(v, pathfinder, location.tile)) return false;
 	LayeredRoadRoute route = FindLayeredRoadRoute(pathfinder, location, trackdirs);
 	path_found = route.found;
 	if (route.first == nullptr || (!route.uses_metro && location.layer == RailLayer::Surface && !IsVehicleUnderground(v))) return false;

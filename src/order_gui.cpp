@@ -10,6 +10,8 @@
 #include "stdafx.h"
 #include "metro_gui.h"
 #include "metro_rail.h"
+#include "metro_road.h"
+#include "roadveh.h"
 #include "command_func.h"
 #include "viewport_func.h"
 #include "depot_map.h"
@@ -378,6 +380,18 @@ static Order GetOrderCmdFromTile(const Vehicle *v, TileIndex tile)
 			if (IsCtrlPressed()) order.SetLoadType(OrderLoadType::FullLoadAny);
 			if (_settings_client.gui.new_nonstop) order.SetNonStopType(OrderNonStopFlag::NonStop);
 			order.SetStopLocation((OrderStopLocation)(_settings_client.gui.stop_location));
+			return order;
+		}
+	}
+
+	/* Likewise a click on an underground road stop. */
+	if (v->type == VehicleType::Road && IsMetroViewActive()) {
+		const Station *st = Station::GetIfValid(GetMetroRoadStopAt(tile));
+		if (st != nullptr && st->owner == _local_company && CanRoadVehicleUseMetroStop(RoadVehicle::From(v), st)) {
+			order.MakeGoToStation(st->index);
+			if (IsCtrlPressed()) order.SetLoadType(OrderLoadType::FullLoadAny);
+			if (_settings_client.gui.new_nonstop) order.SetNonStopType(OrderNonStopFlag::NonStop);
+			order.SetStopLocation(OrderStopLocation::FarEnd);
 			return order;
 		}
 	}

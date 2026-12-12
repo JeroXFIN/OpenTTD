@@ -108,7 +108,7 @@ struct RoadMetroFixture {
 
 		const bool tram = RoadTypeIsTram(type);
 		for (uint x = 3; x <= 12; x++) {
-			MakeRoadNormal(RoadTile(x), ROAD_X, tram ? INVALID_ROADTYPE : type, tram ? type : INVALID_ROADTYPE, TownID::Invalid(), ROAD_OWNER, ROAD_OWNER);
+			MakeRoadNormal(RoadTile(x), ROAD_X, tram ? INVALID_ROADTYPE : type, tram ? type : INVALID_ROADTYPE, town->index, ROAD_OWNER, ROAD_OWNER);
 		}
 		REQUIRE(Depot::CanAllocateItem());
 		MakeRoadDepot(RoadTile(2), ROAD_OWNER, Depot::Create(RoadTile(2))->index, DiagDirection::SW, type);
@@ -308,4 +308,32 @@ TEST_CASE("A tram goes underground, turns at the end of its track and comes back
 	CHECK(reached_end);
 	CHECK(turned);
 	CHECK(visits >= 3);
+}
+
+TEST_CASE("A bankrupt company's underground road stays for others; stops cannot go under portals", "[metro]")
+{
+	RoadMetroFixture fixture;
+	const StationID stop = fixture.BuildStop(17, 2);
+
+	/* Nothing underground may go below the portal head or along its ramp. */
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(12), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(13), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).GetErrorMessage() == STR_ERROR_MUST_DEMOLISH_TUNNEL_FIRST);
+
+	/* Bankruptcy: the road and portal stay, owned by nobody; the stop goes with its station. */
+	const size_t cells = CountMetroRoadCells();
+	ChangeMetroRoadOwner(ROAD_OWNER, INVALID_OWNER);
+	Station::Get(stop)->metro_road_stop = {}; // The station itself is deleted by the bankruptcy code.
+	CHECK(CountMetroRoadCells() == cells);
+	CHECK(IsMetroRoadPortal(RoadTile(12)));
+	CHECK(GetMetroRoadOwner(RoadTile(20)) == OWNER_NONE);
+	CHECK(GetMetroRoadStopAt(RoadTile(17)) == StationID::Invalid());
+	CHECK(GetMetroRoadBits(UndergroundRoad(17), RoadTramType::Road) == ROAD_X);
+	ValidateMetroRoadAfterLoad();
+
+	/* Anyone may build on or remove road that belongs to nobody, but not put a stop on it. */
+	CHECK(Command<Commands::BuildMetroRoad>::Do(DoCommandFlag::Execute, RoadTile(20), ROADTYPE_ROAD, ROAD_Y).Succeeded());
+	CHECK(Command<Commands::BuildMetroRoadStop>::Do(DoCommandFlag::Execute, RoadTile(22), ROADTYPE_ROAD, RoadStopType::Bus, Axis::X, 1).Failed());
+	CHECK(Command<Commands::RemoveMetroRoad>::Do(DoCommandFlag::Execute, RoadTile(24), RoadTramType::Road, ROAD_X).Succeeded());
+	CHECK(Command<Commands::RemoveMetroRoadPortal>::Do(DoCommandFlag::Execute, RoadTile(12)).Succeeded());
+	ValidateMetroRoadAfterLoad();
 }
