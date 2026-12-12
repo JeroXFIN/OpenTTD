@@ -17,6 +17,8 @@ on:
 jobs:
   source:
     name: Source
+    # The release pipeline uploads with OpenTTD's own credentials; forks build their releases elsewhere.
+    if: github.repository == 'OpenTTD/OpenTTD'
 
     uses: ./.github/workflows/release-source.yml
     secrets: inherit
