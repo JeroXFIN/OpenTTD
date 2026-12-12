@@ -147,7 +147,7 @@ std::vector<uint32_t> StationReach(const Network &net, uint32_t origin)
 		if (town.population == 0) continue;
 
 		uint32_t distance = std::abs(o.x - dest.x) + std::abs(o.y - dest.y);
-		if (distance <= WALK_TILES) continue; // People walk to stops this close; a bus would not win them.
+		if (distance < WALK_TILES) continue; // People walk to stops this close; a bus would not win them.
 		uint32_t car = CAR_OVERHEAD_TICKS + distance * CarTicksPerTile(std::max(origin_pop, town.population));
 		uint32_t transit = ACCESS_TICKS + cost[d] + EGRESS_TICKS;
 		uint32_t share = ModeShare(car, transit);

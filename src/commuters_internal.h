@@ -27,7 +27,7 @@ static constexpr uint32_t MAX_WAIT_TICKS = 1110; ///< Longest average wait, half
 static constexpr uint32_t WAIT_CAPACITY_FACTOR = 2220 * 20; ///< Average wait is this divided by monthly capacity: a month of ticks, half the headway of 40-seat vehicles.
 static constexpr uint32_t UNKNOWN_TRAVEL_TICKS_PER_TILE = 32; ///< Travel time of a link that has not been measured yet.
 static constexpr uint32_t MAX_TRANSIT_TICKS = 2220 * 12; ///< Journeys longer than a year are not considered; trains between far cities on big maps take months.
-static constexpr uint32_t WALK_TILES = 8; ///< Trips this short are walked: they count for neither car nor public transport.
+static constexpr uint32_t WALK_TILES = 6; ///< Trips shorter than this are walked: they count for neither car nor public transport. Bus stops this far apart cover a town edge to edge.
 static constexpr uint32_t TRIP_DISTANCE_OFFSET = 64; ///< Tiles added to every trip distance, so trips within a town do not dwarf the rest.
 static constexpr uint32_t NO_TOWN = UINT32_MAX; ///< Node or origin that belongs to no town.
 

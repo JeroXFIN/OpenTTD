@@ -147,7 +147,7 @@ TEST_CASE("Commuters walk short trips", "[commuters]")
 	CHECK(WalkingShare(5, 0) == COMMUTER_SCORE_MAX);
 	CHECK(WalkingShare(5, 5) == COMMUTER_SCORE_MAX);
 	/* The walkable part fades out at the edge and is gone once the town is out of reach. */
-	CHECK(WalkingShare(5, 9) == COMMUTER_SCORE_MAX / 2);
+	CHECK(WalkingShare(5, 5 + WALK_TILES / 2) == COMMUTER_SCORE_MAX / 2);
 	CHECK(WalkingShare(5, 5 + WALK_TILES) == 0);
 	CHECK(WalkingShare(30, 200) == 0);
 
@@ -157,9 +157,10 @@ TEST_CASE("Commuters walk short trips", "[commuters]")
 
 	SECTION("A stop within walking distance wins no trips") {
 		Network net = TwoStopTown(100, 1000);
-		net.nodes[1].x = 95 + WALK_TILES;
+		net.nodes[1].x = 94 + WALK_TILES;
 		CHECK(StationScore(net, 0) == 0);
-		net.nodes[1].x = 96 + WALK_TILES;
+		/* Stops a walking distance apart cover a town edge to edge, and a ride between them counts. */
+		net.nodes[1].x = 95 + WALK_TILES;
 		CHECK(StationScore(net, 0) > 0);
 	}
 
