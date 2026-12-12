@@ -186,21 +186,21 @@ static void DrawMetroSignal(const TileInfo *ti, const RailTypeInfo *rti, Trackdi
 	};
 	static const TrackdirIndexArray<SignalDrawing> drawings{{{
 		{SIGNAL_TO_SOUTHWEST, 8}, // X_NE
-		{SIGNAL_TO_NORTHWEST, 11}, // Y_SE
+		{SIGNAL_TO_SOUTHEAST, 10}, // Y_SE
 		{SIGNAL_TO_WEST, 4}, // Upper_E
 		{SIGNAL_TO_WEST, 6}, // Lower_E
 		{SIGNAL_TO_NORTH, 0}, // Left_S
 		{SIGNAL_TO_NORTH, 2}, // Right_S
 		{SIGNAL_TO_SOUTHWEST, 8}, // RvRev_NE (unused)
-		{SIGNAL_TO_NORTHWEST, 11}, // RvRev_SE (unused)
+		{SIGNAL_TO_SOUTHEAST, 10}, // RvRev_SE (unused)
 		{SIGNAL_TO_NORTHEAST, 9}, // X_SW
-		{SIGNAL_TO_SOUTHEAST, 10}, // Y_NW
+		{SIGNAL_TO_NORTHWEST, 11}, // Y_NW
 		{SIGNAL_TO_EAST, 5}, // Upper_W
 		{SIGNAL_TO_EAST, 7}, // Lower_W
 		{SIGNAL_TO_SOUTH, 1}, // Left_N
 		{SIGNAL_TO_SOUTH, 3}, // Right_N
 		{SIGNAL_TO_NORTHEAST, 9}, // RvRev_SW (unused)
-		{SIGNAL_TO_SOUTHEAST, 10}, // RvRev_NW (unused)
+		{SIGNAL_TO_NORTHWEST, 11}, // RvRev_NW (unused)
 	}}};
 	static const Point positions[2][12] = {
 		{ { 8,  5}, {14,  1}, { 1, 14}, { 9, 11}, { 1,  0}, { 3, 10}, {11,  4}, {14, 14}, {11,  3}, { 4, 13}, { 3,  4}, {11, 13} },
