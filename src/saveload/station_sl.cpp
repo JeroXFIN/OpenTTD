@@ -706,6 +706,7 @@ public:
 		SaveLoad::Variable<VarFileType::U8>("metro_road_stop.w", SLE_OBJECT_ADDRESS(Station, metro_road_stop.w), SaveLoadVersion::MetroRoad),
 		SaveLoad::Variable<VarFileType::U8>("metro_road_stop.h", SLE_OBJECT_ADDRESS(Station, metro_road_stop.h), SaveLoadVersion::MetroRoad),
 		SaveLoad::Variable<VarFileType::U8>("metro_road_stop_type", SLE_OBJECT_ADDRESS(Station, metro_road_stop_type), SaveLoadVersion::MetroRoad),
+		SaveLoad::Variable<VarFileType::U16>("commuter_score", SLE_OBJECT_ADDRESS(Station, commuter_score), SaveLoadVersion::Commuters),
 
 		SaveLoad::Reference<SLRefType::RoadStop>("bus_stops", SLE_OBJECT_ADDRESS(Station, bus_stops)),
 		SaveLoad::Reference<SLRefType::RoadStop>("truck_stops", SLE_OBJECT_ADDRESS(Station, truck_stops)),

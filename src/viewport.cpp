@@ -61,6 +61,7 @@
  */
 
 #include "stdafx.h"
+#include "commuters_gui.h"
 #include "metro_gui.h"
 #include "metro_road.h"
 #include "metro_rail.h"
@@ -1891,6 +1892,11 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 		dp.top = y;
 		vp.overlay->Draw(&dp);
 	}
+
+	/* translate to window coordinates */
+	dp.left = x;
+	dp.top = y;
+	DrawCommuterOverlay(vp, &dp);
 
 	if (!_vd.string_sprites_to_draw.empty()) {
 		/* translate to world coordinates */

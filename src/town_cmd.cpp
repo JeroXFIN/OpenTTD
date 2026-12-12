@@ -20,6 +20,7 @@
 #include "viewport_func.h"
 #include "viewport_kdtree.h"
 #include "command_func.h"
+#include "commuters.h"
 #include "company_func.h"
 #include "industry.h"
 #include "station_base.h"
@@ -513,8 +514,9 @@ static void AdvanceHouseConstruction(TileIndex tile)
  * @param amount The number of cargo units.
  * @param stations Available stations for this house.
  * @param affected_by_recession Is this cargo halved during recessions?
+ * @param commuter Are these passengers who choose between their car and public transport?
  */
-static void TownGenerateCargo(Town *t, CargoType cargo, uint amount, StationFinder &stations, bool affected_by_recession)
+static void TownGenerateCargo(Town *t, CargoType cargo, uint amount, StationFinder &stations, bool affected_by_recession, bool commuter = false)
 {
 	if (amount == 0) return;
 
@@ -526,6 +528,12 @@ static void TownGenerateCargo(Town *t, CargoType cargo, uint amount, StationFind
 	/* Scale by cargo scale setting. */
 	amount = ScaleByCargoScale(amount, true);
 	if (amount == 0) return;
+
+	/* Commuters take public transport more often when it serves them well. */
+	if (commuter && !stations.GetStations().empty()) {
+		amount = CommuterScalePassengers(amount, GetHouseCommuterScore(stations.GetStations()));
+		if (amount == 0) return;
+	}
 
 	/* Actually generate cargo and update town statistics. */
 	auto &supplied = t->GetOrCreateCargoSupplied(cargo);
@@ -548,7 +556,7 @@ static void TownGenerateCargoOriginal(Town *t, TownProductionEffect tpe, uint8_t
 			CargoType cargo_type = cs->Index();
 			uint amt = (GB(r, 0, 8) * cs->town_production_multiplier / TOWN_PRODUCTION_DIVISOR) / 8 + 1;
 
-			TownGenerateCargo(t, cargo_type, amt, stations, true);
+			TownGenerateCargo(t, cargo_type, amt, stations, true, tpe == TownProductionEffect::Passengers && CommutersEnabled());
 		}
 	}
 }
@@ -573,7 +581,7 @@ static void TownGenerateCargoBinomial(Town *t, TownProductionEffect tpe, uint8_t
 		/* Mask random value by potential pax and count number of actual pax. */
 		uint amt = CountBits(r & genmask) * cs->town_production_multiplier / TOWN_PRODUCTION_DIVISOR;
 
-		TownGenerateCargo(t, cargo_type, amt, stations, true);
+		TownGenerateCargo(t, cargo_type, amt, stations, true, tpe == TownProductionEffect::Passengers && CommutersEnabled());
 	}
 }
 
@@ -606,6 +614,11 @@ static void TileLoop_Town(TileIndex tile)
 	uint32_t r = Random();
 
 	StationFinder stations(TileArea(tile, 1, 1));
+
+	/* Sample the house for its town's public transport share, about twice a month. */
+	if (CommutersEnabled() && hs->population > 0 && GB(TimerGameTick::counter, 8, 2) == GB(tile.base(), 0, 2)) {
+		CommuterRecordHouse(t, hs->population, GetHouseCommuterScore(stations.GetStations()));
+	}
 
 	if (hs->callback_mask.Test(HouseCallbackMask::ProduceCargo)) {
 		for (uint i = 0; i < 256; i++) {
@@ -3916,6 +3929,7 @@ static uint GetNormalGrowthRate(Town *t)
 
 	m >>= growth_multiplier;
 	if (t->larger_town) m /= 2;
+	m = CommuterGrowthRate(t, m);
 
 	return TownTicksToGameTicks(m / (t->cache.num_houses / 50 + 1));
 }
@@ -4219,6 +4233,7 @@ static const IntervalTimer<TimerGameEconomy> _economy_towns_monthly({TimerGameEc
 		for (auto &a : t->accepted) RotateHistory(a.history, t->valid_history, HISTORY_YEAR, TimerGameEconomy::month);
 		for (auto &received : t->received) received.NewMonth();
 
+		CommuterTownMonthly(t);
 		UpdateTownGrowth(t);
 		UpdateTownRating(t);
 

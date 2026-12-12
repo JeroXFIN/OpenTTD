@@ -116,6 +116,11 @@ add_files(
     command.cpp
     command_func.h
     command_type.h
+    commuters.cpp
+    commuters.h
+    commuters_gui.cpp
+    commuters_gui.h
+    commuters_internal.h
     company_base.h
     company_cmd.cpp
     company_cmd.h

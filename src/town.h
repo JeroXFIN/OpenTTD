@@ -197,6 +197,10 @@ struct Town : TownPool::PoolItem<&_town_pool> {
 	uint8_t road_build_months = 0; ///< fund road reconstruction in action?
 
 	bool larger_town = false; ///< if this is a larger town and should grow more quickly
+
+	uint16_t transit_share = 0; ///< Share of trips made by public transport last month, in permille. @see commuters.h
+	uint32_t commuter_population = 0; ///< People counted towards this month's transit share so far.
+	uint64_t commuter_score_sum = 0; ///< Sum of people times their commuter score this month.
 	TownLayout layout{}; ///< town specific road layout
 
 	bool show_zone = false; ///< NOSAVE: mark town to show the local authority zone in the viewports

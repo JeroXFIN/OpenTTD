@@ -2082,6 +2082,9 @@ STR_CONFIG_SETTING_TOWN_CARGOGENMODE_HELPTEXT                   :How much cargo 
 STR_CONFIG_SETTING_TOWN_CARGOGENMODE_ORIGINAL                   :Quadratic (original)
 STR_CONFIG_SETTING_TOWN_CARGOGENMODE_BITCOUNT                   :Linear
 
+STR_CONFIG_SETTING_COMMUTERS                                    :Commuters choose between car and public transport: {STRING2}
+STR_CONFIG_SETTING_COMMUTERS_HELPTEXT                           :When enabled, town people compare the door-to-door time of a trip by car with the trip by public transport: walking to the stop, waiting, riding, changing and walking at the other end. Cars are slower in bigger towns. Houses near stations with fast and frequent connections to many people send up to twice the passengers, those near poor ones as little as half, and towns where many trips use public transport grow faster
+
 STR_CONFIG_SETTING_EXTRA_TREE_PLACEMENT                         :In game placement of trees: {STRING2}
 STR_CONFIG_SETTING_EXTRA_TREE_PLACEMENT_HELPTEXT                :Control random appearance of trees during the game. This might affect industries which rely on tree growth, for example lumber mills
 ###length 4
@@ -3796,6 +3799,19 @@ STR_TOWN_VIEW_POPULATION_HOUSES                                 :{BLACK}Populati
 STR_TOWN_VIEW_CARGO_LAST_MONTH_MAX                              :{BLACK}{CARGO_LIST} last month: {ORANGE}{COMMA}{BLACK}  max: {ORANGE}{COMMA}
 STR_TOWN_VIEW_CARGO_LAST_MINUTE_MAX                             :{BLACK}{CARGO_LIST} last minute: {ORANGE}{COMMA}{BLACK}  max: {ORANGE}{COMMA}
 STR_TOWN_VIEW_CARGO_FOR_TOWNGROWTH                              :{BLACK}Cargo needed for town growth:
+STR_TOWN_VIEW_COMMUTERS_BUTTON                                  :{BLACK}Commuters
+STR_TOWN_VIEW_COMMUTERS_TOOLTIP                                 :{BLACK}Show where this town's people want to travel and how well public transport serves them
+STR_TOWN_COMMUTERS_CAPTION                                      :{WHITE}{TOWN} commuters
+STR_TOWN_COMMUTERS_COVERAGE                                     :{BLACK}People living near a station: {ORANGE}{NUM}%
+STR_TOWN_COMMUTERS_DESTINATIONS                                 :{BLACK}Where people travel:
+STR_TOWN_COMMUTERS_WITHIN                                       :{BLACK}Within {TOWN}: {ORANGE}{DECIMAL}%{BLACK} of trips, {ORANGE}{DECIMAL}%{BLACK} by public transport
+STR_TOWN_COMMUTERS_TO_TOWN                                      :{BLACK}To {TOWN}: {ORANGE}{DECIMAL}%{BLACK} of trips, {ORANGE}{DECIMAL}%{BLACK} by public transport
+STR_TOWN_COMMUTERS_LIST_TOOLTIP                                 :{BLACK}The towns this town's people travel to most, and the share of those trips your public transport wins over the car. Click a town to look at it, Ctrl+Click to open a new viewport on it
+STR_TOWN_COMMUTERS_LEGEND                                       :{BLACK}On the map, each house shows how well it is served: red has no station nearby, grey has a station without passenger service yet, and orange to green have better and better connections. Lines go to the towns people travel to: thicker for more trips, red when they go by car and green when your network carries them.
+STR_TOWN_COMMUTERS_DISABLED                                     :{BLACK}Commuters are switched off in this game's settings.
+STR_TOWN_COMMUTERS_SHOW_MAP                                     :{BLACK}Show on map
+STR_TOWN_COMMUTERS_SHOW_MAP_TOOLTIP                             :{BLACK}Show this town's houses and travel destinations on the map
+STR_TOWN_VIEW_TRANSIT_SHARE                                     :{BLACK}Trips by public transport: {ORANGE}{NUM}%{BLACK}  by car: {ORANGE}{NUM}%
 STR_TOWN_VIEW_CARGO_FOR_TOWNGROWTH_REQUIRED_GENERAL             :{ORANGE}{STRING}{RED} required
 STR_TOWN_VIEW_CARGO_FOR_TOWNGROWTH_REQUIRED_WINTER              :{ORANGE}{STRING}{BLACK} required in winter
 STR_TOWN_VIEW_CARGO_FOR_TOWNGROWTH_DELIVERED_GENERAL            :{ORANGE}{STRING}{GREEN} delivered

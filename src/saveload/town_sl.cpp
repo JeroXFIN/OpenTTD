@@ -356,6 +356,9 @@ static const SaveLoad _town_desc[] = {
 	SaveLoad::Variable<VarFileType::U8>("exclusive_counter", SLE_OBJECT_ADDRESS(Town, exclusive_counter), SaveLoadVersion::VehicleCurrencyStationChanges),
 
 	SaveLoad::Variable<VarFileType::Bool>("larger_town", SLE_OBJECT_ADDRESS(Town, larger_town), SaveLoadVersion::Cities),
+	SaveLoad::Variable<VarFileType::U16>("transit_share", SLE_OBJECT_ADDRESS(Town, transit_share), SaveLoadVersion::Commuters),
+	SaveLoad::Variable<VarFileType::U32>("commuter_population", SLE_OBJECT_ADDRESS(Town, commuter_population), SaveLoadVersion::Commuters),
+	SaveLoad::Variable<VarFileType::U64>("commuter_score_sum", SLE_OBJECT_ADDRESS(Town, commuter_score_sum), SaveLoadVersion::Commuters),
 	SaveLoad::Variable<VarFileType::U8>("layout", SLE_OBJECT_ADDRESS(Town, layout), SaveLoadVersion::RoadLayoutPerTown),
 	SaveLoad::Variable<VarFileType::U64>("valid_history", SLE_OBJECT_ADDRESS(Town, valid_history), SaveLoadVersion::TownSupplyHistory),
 

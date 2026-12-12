@@ -616,6 +616,8 @@ public:
 
 	BitmapTileArea catchment_tiles{}; ///< NOSAVE: Set of individual tiles covered by catchment area
 
+	uint16_t commuter_score = UINT16_MAX; ///< Share of local trips public transport wins from here, in permille, or COMMUTER_SCORE_UNKNOWN. @see commuters.h
+
 	StationVehicleTypes had_vehicle_of_type{};
 
 	uint8_t time_since_load = 0;

@@ -47,6 +47,10 @@
 #include "3rdparty/fmt/chrono.h"
 #include "company_cmd.h"
 #include "misc_cmd.h"
+#include "commuters.h"
+#include "commuters_gui.h"
+#include "town.h"
+#include "station_base.h"
 #include "metro_cmd.h"
 #include "metro_gui.h"
 #include "metro_road_internal.h"
@@ -3021,6 +3025,77 @@ static std::optional<DiagDirection> ParseMetroDirection(std::string_view name)
  * Every construction subcommand posts the same network command as the metro toolbar.
  * @copydoc IConsoleCmdProc
  */
+/**
+ * Show how town people choose between car and public transport.
+ * @param argv Arguments of the command.
+ * @return True when the arguments were understood.
+ */
+static bool ConCommuters(std::span<std::string_view> argv)
+{
+	if (argv.empty()) {
+		IConsolePrint(CC_HELP, "Show how town people choose between car and public transport.");
+		IConsolePrint(CC_HELP, "  commuters  (biggest towns and their public transport share)");
+		IConsolePrint(CC_HELP, "  commuters stations  (stations with the best commuter scores)");
+		IConsolePrint(CC_HELP, "  commuters info  (a state hash for comparing clients, and how long the daily update takes)");
+		IConsolePrint(CC_HELP, "  commuters window <town id>  (open a town's commuters window)");
+		IConsolePrint(CC_HELP, "  commuters map <town id>|off  (show a town's houses and destinations on the map, or hide them)");
+		return true;
+	}
+	if (!CommutersEnabled()) IConsolePrint(CC_WARNING, "Commuters are switched off in this game's settings.");
+
+	auto percent = [](uint permille) { return fmt::format("{}.{}%", permille / 10, permille % 10); };
+
+	if (argv.size() > 1 && StrEqualsIgnoreCase(argv[1], "info")) {
+		uint64_t hash = 0xcbf29ce484222325ULL;
+		auto mix = [&hash](uint64_t value) { hash = (hash ^ value) * 0x100000001b3ULL; };
+		for (const Station *st : Station::Iterate()) { mix(st->index.base()); mix(st->commuter_score); }
+		for (const Town *t : Town::Iterate()) { mix(t->index.base()); mix(t->transit_share); mix(t->commuter_population); mix(t->commuter_score_sum); mix(t->growth_rate); }
+		IConsolePrint(CC_INFO, "Commuters: state hash {:016x}.", hash);
+		IConsolePrint(CC_INFO, "Daily commuter update took {} us last time, {} us at most.", _commuter_update_micros_last, _commuter_update_micros_max);
+		return true;
+	}
+
+	if (argv.size() > 2 && (StrEqualsIgnoreCase(argv[1], "map") || StrEqualsIgnoreCase(argv[1], "window"))) {
+		if (StrEqualsIgnoreCase(argv[1], "map") && StrEqualsIgnoreCase(argv[2], "off")) {
+			SetCommuterOverlayTown(TownID::Invalid());
+			return true;
+		}
+		auto id = ParseInteger(argv[2]);
+		if (!id.has_value() || !Town::IsValidID(*id)) {
+			IConsolePrint(CC_ERROR, "No town with that id; 'commuters' lists the biggest towns with their ids.");
+			return true;
+		}
+		if (StrEqualsIgnoreCase(argv[1], "map")) {
+			SetCommuterOverlayTown(static_cast<TownID>(*id));
+		} else {
+			ShowTownCommutersWindow(static_cast<TownID>(*id));
+		}
+		return true;
+	}
+
+	if (argv.size() > 1 && StrEqualsIgnoreCase(argv[1], "stations")) {
+		std::vector<const Station *> stations;
+		for (const Station *st : Station::Iterate()) if (st->commuter_score != COMMUTER_SCORE_UNKNOWN) stations.push_back(st);
+		std::ranges::sort(stations, [](const Station *a, const Station *b) { return a->commuter_score != b->commuter_score ? a->commuter_score > b->commuter_score : a->index < b->index; });
+		if (stations.empty()) IConsolePrint(CC_INFO, "No station has a commuter score yet. Each station gets one within a month of its first passenger link.");
+		for (size_t i = 0; i < std::min<size_t>(stations.size(), 20); i++) {
+			const Station *st = stations[i];
+			IConsolePrint(CC_INFO, "{}: score {}, passenger multiplier x{}.{:02}", GetString(STR_STATION_NAME, st->index), percent(st->commuter_score),
+				CommuterPassengerMultiplier(st->commuter_score) / 256, CommuterPassengerMultiplier(st->commuter_score) % 256 * 100 / 256);
+		}
+		return true;
+	}
+
+	std::vector<const Town *> towns;
+	for (const Town *t : Town::Iterate()) towns.push_back(t);
+	std::ranges::sort(towns, [](const Town *a, const Town *b) { return a->cache.population != b->cache.population ? a->cache.population > b->cache.population : a->index < b->index; });
+	for (size_t i = 0; i < std::min<size_t>(towns.size(), 20); i++) {
+		const Town *t = towns[i];
+		IConsolePrint(CC_INFO, "{} (id {}, at {} x {}, {} people): {} of trips by public transport.", GetString(STR_TOWN_NAME, t->index), t->index, TileX(t->xy), TileY(t->xy), t->cache.population, percent(t->transit_share));
+	}
+	return true;
+}
+
 static bool ConMetro(std::span<std::string_view> argv)
 {
 	if (argv.size() < 2) {
@@ -3298,6 +3373,7 @@ void IConsoleStdLibRegister()
 {
 	IConsole::CmdRegister("debug_level",             ConDebugLevel);
 	IConsole::CmdRegister("metro",                   ConMetro);
+	IConsole::CmdRegister("commuters",               ConCommuters);
 	IConsole::CmdRegister("echo",                    ConEcho);
 	IConsole::CmdRegister("echoc",                   ConEchoC);
 	IConsole::CmdRegister("exec",                    ConExec);

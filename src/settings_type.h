@@ -646,6 +646,7 @@ struct EconomySettings {
 	uint8_t initial_city_size; ///< multiplier for the initial size of the cities compared to towns
 	TownLayout town_layout; ///< select town layout, @see TownLayout
 	TownCargoGenMode town_cargogen_mode; ///< algorithm for generating cargo from houses, @see TownCargoGenMode
+	bool commuters; ///< town people choose between car and public transport, @see commuters.h
 	bool allow_town_roads; ///< towns are allowed to build roads (always allowed when generating world / in SE)
 	TownFounding found_town; ///< town founding.
 	PlaceHouses place_houses; ///< players are allowed to place town houses.

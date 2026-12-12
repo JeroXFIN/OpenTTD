@@ -350,6 +350,12 @@ enum class WindowClass : uint16_t {
 	TownView,
 
 	/**
+	 * Town commuters; %Window numbers:
+	 *   - #TownID = #TownCommutersWidgets
+	 */
+	TownCommuters,
+
+	/**
 	 * Vehicle view; %Window numbers:
 	 *   - #VehicleID = #VehicleViewWidgets
 	 */

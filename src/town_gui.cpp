@@ -18,6 +18,8 @@
 #include "newgrf_text.h"
 #include "picker_gui.h"
 #include "command_func.h"
+#include "commuters.h"
+#include "commuters_gui.h"
 #include "company_func.h"
 #include "company_base.h"
 #include "company_gui.h"
@@ -411,6 +413,12 @@ public:
 			}
 		}
 
+		if (CommutersEnabled()) {
+			uint transit = (this->town->transit_share + 5) / 10;
+			DrawString(tr, GetString(STR_TOWN_VIEW_TRANSIT_SHARE, transit, 100 - transit));
+			tr.top += GetCharacterHeight(FontSize::Normal);
+		}
+
 		bool first = true;
 		for (TownAcceptanceEffect i : EnumRange(TownAcceptanceEffect::End)) {
 			if (this->town->goal[i] == 0) continue;
@@ -515,6 +523,10 @@ public:
 				ShowTownCargoGraph(this->window_number);
 				break;
 			}
+
+			case WID_TV_COMMUTERS:
+				ShowTownCommutersWindow(static_cast<TownID>(this->window_number));
+				break;
 		}
 	}
 
@@ -535,6 +547,7 @@ public:
 	uint GetDesiredInfoHeight(int width) const
 	{
 		uint aimed_height = static_cast<uint>(1 + CargoSpec::town_production_cargoes[TownProductionEffect::Passengers].size() + CargoSpec::town_production_cargoes[TownProductionEffect::Mail].size()) * GetCharacterHeight(FontSize::Normal);
+		if (CommutersEnabled()) aimed_height += GetCharacterHeight(FontSize::Normal);
 
 		bool first = true;
 		for (TownAcceptanceEffect i : EnumRange(TownAcceptanceEffect::End)) {
@@ -632,6 +645,7 @@ static constexpr std::initializer_list<NWidgetPart> _nested_town_game_view_widge
 		NWidget(WWT_PUSHTXTBTN, Colours::Brown, WID_TV_SHOW_AUTHORITY), SetMinimalSize(80, 12), SetFill(1, 1), SetResize(1, 0), SetStringTip(STR_TOWN_VIEW_LOCAL_AUTHORITY_BUTTON, STR_TOWN_VIEW_LOCAL_AUTHORITY_TOOLTIP),
 		NWidget(WWT_TEXTBTN, Colours::Brown, WID_TV_CATCHMENT), SetMinimalSize(40, 12), SetFill(1, 1), SetResize(1, 0), SetStringTip(STR_BUTTON_CATCHMENT, STR_TOOLTIP_CATCHMENT),
 		NWidget(WWT_PUSHTXTBTN, Colours::Brown, WID_TV_GRAPH), SetFill(1, 0), SetResize(1, 0), SetStringTip(STR_TOWN_VIEW_CARGO_GRAPH, STR_TOWN_VIEW_CARGO_GRAPH_TOOLTIP),
+		NWidget(WWT_PUSHTXTBTN, Colours::Brown, WID_TV_COMMUTERS), SetFill(1, 0), SetResize(1, 0), SetStringTip(STR_TOWN_VIEW_COMMUTERS_BUTTON, STR_TOWN_VIEW_COMMUTERS_TOOLTIP),
 		NWidget(WWT_RESIZEBOX, Colours::Brown),
 	EndContainer(),
 };

@@ -426,6 +426,7 @@ enum class SaveLoadVersion : uint16_t {
 	EngineRenewsOwnership, ///< Saveload version: 369, GitHub pull request: 16186\n Engine renews are now owned by company or group instead of a pool.
 	Metro, ///< Saveload version: 370, OpenTTD Metro fork\n Sparse underground rail layer, portals, metro stations and per-part train rail layer.
 	MetroRoad, ///< Saveload version: 371, OpenTTD Metro fork\n Underground roads and tramways, road portals, underground road stops and per-part road vehicle layer.
+	Commuters, ///< Saveload version: 372, OpenTTD Metro fork\n Commuters choose between car and public transport.
 
 	MaxVersion, ///< Highest possible saveload version.
 };
