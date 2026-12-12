@@ -1633,6 +1633,129 @@ CommandCost CmdCloneOrder(DoCommandFlags flags, CloneOptions action, VehicleID v
 }
 
 /**
+ * Build the order list for the other direction of a line.
+ * The manual orders are visited in reverse; each keeps its own flags (non-stop, load, unload, depot action, refit)
+ * and wait time. A travel time and speed limit belong to the journey that ends at their order, so each reversed
+ * order takes those of the order that came after it in the original list: the same stretch of road, driven back.
+ * @param orders The orders of the line.
+ * @param manual The indices of its manual (non-implicit) orders, in order.
+ * @return The reversed orders.
+ */
+static std::vector<Order> ReverseLineOrders(const std::vector<const Order *> &orders, const std::vector<VehicleOrderID> &manual)
+{
+	const size_t count = manual.size();
+	std::vector<Order> reversed;
+	reversed.reserve(count);
+	for (size_t i = 0; i < count; i++) {
+		const size_t original = count - 1 - i;
+		const Order &leg = *orders[manual[(original + 1) % count]];
+		Order &order = reversed.emplace_back(*orders[manual[original]]);
+		order.SetTravelTime(leg.GetTravelTime());
+		order.SetTravelTimetabled(leg.IsTravelTimetabled());
+		order.SetMaxSpeed(leg.GetMaxSpeed());
+	}
+	return reversed;
+}
+
+/**
+ * Split the vehicles sharing a bus or tram line into two directions.
+ * Half of the vehicles sharing the orders of \a veh keep them; the other half get a new shared order list that
+ * visits the same stops the other way round. The vehicles are taken in #VehicleID order and alternate between the
+ * halves, starting with \a veh staying on the current orders, so every client splits them the same way.
+ * Implicit orders are not copied, depot orders are reversed along with the stops, and conditional orders make
+ * the command refuse, as their jumps have no sensible reverse.
+ * @param flags operation to perform
+ * @param veh A vehicle sharing the orders of the line; it keeps the current orders.
+ * @return the cost of this operation or an error
+ */
+CommandCost CmdSplitSharedOrders(DoCommandFlags flags, VehicleID veh)
+{
+	Vehicle *v = Vehicle::GetIfValid(veh);
+	if (v == nullptr || v->type != VehicleType::Road || !v->IsPrimaryVehicle()) return CMD_ERROR;
+
+	CommandCost ret = CheckOwnership(v->owner);
+	if (ret.Failed()) return ret;
+
+	if (!RoadVehicle::From(v)->IsBus()) return CommandCost(STR_ERROR_SPLIT_ORDERS_ONLY_PASSENGERS);
+	if (!v->IsOrderListShared()) return CommandCost(STR_ERROR_SPLIT_ORDERS_NOT_SHARED);
+
+	std::vector<const Order *> orders;
+	std::vector<VehicleOrderID> manual;
+	uint stops = 0;
+	for (const Order &order : v->Orders()) {
+		const VehicleOrderID index = static_cast<VehicleOrderID>(orders.size());
+		orders.push_back(&order);
+		if (order.IsType(OT_IMPLICIT)) continue;
+		if (order.IsType(OT_CONDITIONAL)) return CommandCost(STR_ERROR_SPLIT_ORDERS_CONDITIONAL);
+		if (order.IsType(OT_GOTO_STATION)) ++stops;
+		manual.push_back(index);
+	}
+	if (stops < 2) return CommandCost(STR_ERROR_SPLIT_ORDERS_TOO_FEW_STOPS);
+
+	/* A line like A-B or A-B-C-B already runs the same way in both directions: splitting it would change nothing. */
+	const size_t count = manual.size();
+	auto same_place = [&](size_t a, size_t b) {
+		const Order &x = *orders[manual[a]];
+		const Order &y = *orders[manual[count - 1 - b]];
+		return x.GetType() == y.GetType() && x.GetDestination() == y.GetDestination();
+	};
+	for (size_t shift = 0; shift < count; shift++) {
+		bool all = true;
+		for (size_t i = 0; i < count && all; i++) all = same_place(i, (i + shift) % count);
+		if (all) return CommandCost(STR_ERROR_SPLIT_ORDERS_ALREADY_BOTH_WAYS);
+	}
+
+	if (!OrderList::CanAllocateItem()) return CommandCost(STR_ERROR_NO_MORE_SPACE_FOR_ORDERS);
+
+	if (flags.Test(DoCommandFlag::Execute)) {
+		std::vector<Vehicle *> shared;
+		for (Vehicle *u = v->FirstShared(); u != nullptr; u = u->NextShared()) shared.push_back(u);
+		std::ranges::sort(shared, [](const Vehicle *a, const Vehicle *b) { return a->index < b->index; });
+		const size_t own = std::ranges::find(shared, v) - shared.begin();
+
+		std::vector<Vehicle *> moving;
+		for (size_t i = 0; i < shared.size(); i++) {
+			if (i % 2 != own % 2) moving.push_back(shared[i]);
+		}
+		assert(!moving.empty() && moving.size() < shared.size());
+
+		std::vector<Order> reversed = ReverseLineOrders(orders, manual);
+
+		/* Each moving vehicle keeps heading for the same place, now in the reversed list, and goes on from there the other way. */
+		std::vector<VehicleOrderID> next_order;
+		for (const Vehicle *u : moving) {
+			auto it = std::ranges::lower_bound(manual, u->cur_real_order_index);
+			const size_t position = (it == manual.end()) ? 0 : it - manual.begin();
+			next_order.push_back(static_cast<VehicleOrderID>(count - 1 - position));
+		}
+
+		for (Vehicle *u : moving) DeleteVehicleOrders(u, false, false);
+
+		Vehicle *head = moving.front();
+		head->orders = OrderList::Create(std::move(reversed), head);
+		for (size_t i = 1; i < moving.size(); i++) {
+			moving[i]->orders = head->orders;
+			moving[i]->AddToShared(head);
+		}
+
+		for (size_t i = 0; i < moving.size(); i++) {
+			Vehicle *u = moving[i];
+			u->cur_real_order_index = u->cur_implicit_order_index = next_order[i];
+			/* The timetable starts again at the first stop of the new direction. */
+			u->vehicle_flags.Reset(VehicleFlag::TimetableStarted);
+			u->lateness_counter = 0;
+			u->timetable_start = 0;
+			InvalidateVehicleOrder(u, VIWD_REMOVE_ALL_ORDERS);
+		}
+		for (const Vehicle *u = v->FirstShared(); u != nullptr; u = u->NextShared()) InvalidateVehicleOrder(u, VIWD_MODIFY_ORDERS);
+
+		InvalidateWindowClassesData(GetWindowClassForVehicleType(v->type), 0);
+	}
+
+	return CommandCost();
+}
+
+/**
  * Add/remove refit orders from an order
  * @param flags operation to perform
  * @param veh VehicleIndex of the vehicle having the order

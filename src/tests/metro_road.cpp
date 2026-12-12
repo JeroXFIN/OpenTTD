@@ -14,6 +14,7 @@
 #include "../company_base.h"
 #include "../company_func.h"
 #include "../depot_base.h"
+#include "../depot_map.h"
 #include "../engine_base.h"
 #include "../landscape.h"
 #include "../landscape_cmd.h"
@@ -336,4 +337,132 @@ TEST_CASE("A bankrupt company's underground road stays for others; stops cannot 
 	CHECK(Command<Commands::RemoveMetroRoad>::Do(DoCommandFlag::Execute, RoadTile(24), RoadTramType::Road, ROAD_X).Succeeded());
 	CHECK(Command<Commands::RemoveMetroRoadPortal>::Do(DoCommandFlag::Execute, RoadTile(12)).Succeeded());
 	ValidateMetroRoadAfterLoad();
+}
+
+TEST_CASE("A shared bus line splits into two directions", "[metro][orders]")
+{
+	RoadMetroFixture fixture;
+	const StationID a = fixture.BuildStop(16);
+	const StationID b = fixture.BuildStop(20);
+	const StationID c = fixture.BuildStop(24);
+	const DepotID depot = GetDepotIndex(RoadTile(2));
+
+	std::vector<RoadVehicle *> buses;
+	for (int i = 0; i < 5; i++) buses.push_back(fixture.BuildVehicle());
+	RoadVehicle *lone = buses.back();
+	buses.pop_back();
+	RoadVehicle *first = buses[0];
+
+	/* A - B (no loading) - service at the depot - C, each with its own wait, travel time and speed limit. */
+	fixture.Order(first, 0, a);
+	fixture.Order(first, 1, b);
+	REQUIRE(Command<Commands::ModifyOrder>::Do(DoCommandFlag::Execute, first->index, 1, MOF_LOAD, to_underlying(OrderLoadType::NoLoad)).Succeeded());
+	::Order service;
+	service.MakeGoToDepot(depot, OrderDepotTypeFlags{OrderDepotTypeFlag::PartOfOrders, OrderDepotTypeFlag::Service});
+	REQUIRE(Command<Commands::InsertOrder>::Do(DoCommandFlag::Execute, first->index, 2, service).Succeeded());
+	fixture.Order(first, 3, c);
+	for (VehicleOrderID i = 0; i < 4; i++) {
+		::Order *order = first->GetOrder(i);
+		order->SetTravelTime(100 * (i + 1));
+		order->SetTravelTimetabled(true);
+		order->SetWaitTime(10 * (i + 1));
+		order->SetWaitTimetabled(i != 2);
+		order->SetMaxSpeed(1000 + i);
+	}
+
+	/* Not shared yet: nothing to split. */
+	CHECK(Command<Commands::SplitSharedOrders>::Do(DoCommandFlag::Execute, first->index).GetErrorMessage() == STR_ERROR_SPLIT_ORDERS_NOT_SHARED);
+	for (size_t i = 1; i < buses.size(); i++) {
+		REQUIRE(Command<Commands::CloneOrder>::Do(DoCommandFlag::Execute, CO_SHARE, buses[i]->index, first->index).Succeeded());
+	}
+	REQUIRE(first->orders->GetNumVehicles() == 4);
+
+	/* Two stops, or out and back, already run the same way both ways. */
+	fixture.Order(lone, 0, a);
+	fixture.Order(lone, 1, b);
+	REQUIRE(Command<Commands::CloneOrder>::Do(DoCommandFlag::Execute, CO_SHARE, buses[3]->index, lone->index).Succeeded());
+	CHECK(Command<Commands::SplitSharedOrders>::Do(DoCommandFlag::Execute, lone->index).GetErrorMessage() == STR_ERROR_SPLIT_ORDERS_ALREADY_BOTH_WAYS);
+	fixture.Order(lone, 2, c);
+	fixture.Order(lone, 3, b);
+	CHECK(Command<Commands::SplitSharedOrders>::Do(DoCommandFlag::Execute, lone->index).GetErrorMessage() == STR_ERROR_SPLIT_ORDERS_ALREADY_BOTH_WAYS);
+
+	/* Conditional orders have no reverse. */
+	::Order conditional;
+	conditional.MakeConditional(0);
+	conditional.SetConditionVariable(OrderConditionVariable::Unconditionally);
+	conditional.SetConditionComparator(OrderConditionComparator::Equal);
+	REQUIRE(Command<Commands::InsertOrder>::Do(DoCommandFlag::Execute, lone->index, 2, conditional).Succeeded());
+	CHECK(Command<Commands::SplitSharedOrders>::Do(DoCommandFlag::Execute, lone->index).GetErrorMessage() == STR_ERROR_SPLIT_ORDERS_CONDITIONAL);
+	CHECK(lone->orders->GetNumVehicles() == 2);
+	REQUIRE(Command<Commands::CloneOrder>::Do(DoCommandFlag::Execute, CO_SHARE, buses[3]->index, first->index).Succeeded());
+
+	/* A test run changes nothing. */
+	const OrderList *line = first->orders;
+	REQUIRE(Command<Commands::SplitSharedOrders>::Do(DoCommandFlags{}, buses[1]->index).Succeeded());
+	CHECK(line->GetNumVehicles() == 4);
+
+	/* Bus 0 is on its way to B, bus 2 to C. */
+	buses[0]->cur_real_order_index = buses[0]->cur_implicit_order_index = 1;
+	buses[2]->cur_real_order_index = buses[2]->cur_implicit_order_index = 3;
+	REQUIRE(Command<Commands::SplitSharedOrders>::Do(DoCommandFlag::Execute, buses[1]->index).Succeeded());
+
+	/* The pressed bus and every other one by vehicle ID keep the line; the rest share the reverse. */
+	CHECK(buses[1]->orders == line);
+	CHECK(buses[3]->orders == line);
+	CHECK(line->GetNumVehicles() == 2);
+	const OrderList *back = buses[0]->orders;
+	REQUIRE(back != nullptr);
+	CHECK(back != line);
+	CHECK(buses[2]->orders == back);
+	CHECK(back->GetNumVehicles() == 2);
+	CHECK(buses[0]->IsOrderListShared());
+
+	REQUIRE(line->GetNumOrders() == 4);
+	CHECK(line->GetOrderAt(0)->GetDestination() == a);
+	CHECK(line->GetOrderAt(3)->GetDestination() == c);
+
+	REQUIRE(back->GetNumOrders() == 4);
+	const ::Order *rc = back->GetOrderAt(0);
+	const ::Order *rdepot = back->GetOrderAt(1);
+	const ::Order *rb = back->GetOrderAt(2);
+	const ::Order *ra = back->GetOrderAt(3);
+	CHECK((rc->IsType(OT_GOTO_STATION) && rc->GetDestination() == c));
+	CHECK((rdepot->IsType(OT_GOTO_DEPOT) && rdepot->GetDestination() == DestinationID(depot)));
+	CHECK(rdepot->GetDepotOrderType().Test(OrderDepotTypeFlag::Service));
+	CHECK((rb->IsType(OT_GOTO_STATION) && rb->GetDestination() == b));
+	CHECK(rb->GetLoadType() == OrderLoadType::NoLoad);
+	CHECK((ra->IsType(OT_GOTO_STATION) && ra->GetDestination() == a));
+	CHECK(ra->GetNonStopType() == OrderNonStopFlags{OrderNonStopFlag::NonStop});
+
+	/* Waits stay at their stop; a travel time and speed limit belong to the same stretch of road, driven back. */
+	CHECK(rc->GetWaitTime() == 40);
+	CHECK(rdepot->GetWaitTime() == 30);
+	CHECK_FALSE(rdepot->IsWaitTimetabled());
+	CHECK(rb->GetWaitTime() == 20);
+	CHECK(ra->GetWaitTime() == 10);
+	CHECK(rc->GetTravelTime() == 100); // A -> C, the original C -> A
+	CHECK(rc->GetMaxSpeed() == 1000);
+	CHECK(rdepot->GetTravelTime() == 400); // C -> depot, the original depot -> C
+	CHECK(rb->GetTravelTime() == 300);
+	CHECK(ra->GetTravelTime() == 200);
+	CHECK(ra->GetMaxSpeed() == 1001);
+
+	/* Moving buses keep heading for the same place, now going the other way. */
+	CHECK(buses[0]->cur_real_order_index == 2);
+	CHECK(buses[2]->cur_real_order_index == 0);
+
+	/* Out in the world, the reversed bus calls at C, B and A in that order. */
+	RoadVehicle *bus = buses[0];
+	REQUIRE(Command<Commands::StartStopVehicle>::Do(DoCommandFlag::Execute, bus->index, false).Succeeded());
+	std::vector<StationID> visits;
+	bool was_loading = false;
+	for (int tick = 0; tick < 60000 && visits.size() < 4; ++tick) {
+		CallVehicleTicks();
+		CheckPosition(bus);
+		const bool loading = bus->current_order.IsType(OT_LOADING);
+		if (loading && !was_loading) visits.push_back(bus->last_station_visited);
+		was_loading = loading;
+	}
+	REQUIRE(visits.size() == 4);
+	CHECK(visits == std::vector<StationID>{b, a, c, b});
 }

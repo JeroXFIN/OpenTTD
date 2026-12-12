@@ -403,6 +403,8 @@ enum class Commands : uint8_t {
 	BuildMetroRoadStop,
 	RemoveMetroRoadStop,
 
+	SplitSharedOrders, ///< split a shared bus or tram line into two directions
+
 	End, ///< @important Must ALWAYS be on the end of this list!! (period)
 };
 
