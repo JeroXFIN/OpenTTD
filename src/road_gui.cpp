@@ -28,6 +28,7 @@
 #include "hotkeys.h"
 #include "road_gui.h"
 #include "metro_gui.h"
+#include "metro_sprites.h"
 #include "toolbar_gui.h"
 #include "zoom_func.h"
 #include "dropdown_type.h"
@@ -1112,7 +1113,7 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_road_widgets =
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_CONVERT_ROAD),
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_ROAD, STR_ROAD_TOOLBAR_TOOLTIP_CONVERT_ROAD),
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_METRO),
-						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_ROAD_TUNNEL, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
+						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Badge, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
 	EndContainer(),
 };
 
@@ -1160,7 +1161,7 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_tramway_widget
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_CONVERT_ROAD),
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_ROAD, STR_ROAD_TOOLBAR_TOOLTIP_CONVERT_TRAM),
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_ROT_METRO),
-						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_ROAD_TUNNEL, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
+						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Badge, STR_ROAD_TOOLBAR_TOOLTIP_METRO),
 	EndContainer(),
 };
 

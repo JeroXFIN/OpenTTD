@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_sprites.h"
 #include "metro_cmd.h"
 #include "metro_rail_internal.h"
 #include "gui.h"
@@ -1094,7 +1095,7 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_rail_widgets =
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_RAT_CONVERT_RAIL),
 						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_RAIL, STR_RAIL_TOOLBAR_TOOLTIP_CONVERT_RAIL),
 		NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_RAT_METRO),
-						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_TUNNEL_RAIL, STR_RAIL_TOOLBAR_TOOLTIP_METRO),
+						SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Badge, STR_RAIL_TOOLBAR_TOOLTIP_METRO),
 	EndContainer(),
 };
 

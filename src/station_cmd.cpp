@@ -132,11 +132,11 @@ CommandCost GetStationAround(TileArea ta, StationID closest_station, CompanyID c
 {
 	ta.Expand(1);
 
-	/* check around to see if there are any stations there owned by the company */
+	/* check around to see if there are any stations there owned by the company, on the surface or underground */
 	for (TileIndex tile_cur : ta) {
-		if (IsTileType(tile_cur, TileType::Station)) {
-			StationID t = GetStationIndex(tile_cur);
-			if (!T::IsValidID(t) || T::Get(t)->owner != company || !filter(T::Get(t))) continue;
+		const auto [platform, road_stop] = GetMetroStationsAt(tile_cur);
+		for (StationID t : {IsTileType(tile_cur, TileType::Station) ? GetStationIndex(tile_cur) : StationID::Invalid(), platform, road_stop}) {
+			if (t == StationID::Invalid() || !T::IsValidID(t) || T::Get(t)->owner != company || !filter(T::Get(t))) continue;
 			if (closest_station == StationID::Invalid()) {
 				closest_station = t;
 			} else if (closest_station != t) {
@@ -438,13 +438,27 @@ static Station *GetClosestDeletedStation(TileIndex tile)
 }
 
 
+/**
+ * The smallest area covering two areas, either of which may be empty.
+ * @param area The first area.
+ * @param other The second area.
+ * @return Their bounds.
+ */
+static TileArea CombinedArea(TileArea area, const TileArea &other)
+{
+	if (other.IsEmpty()) return area;
+	if (area.IsEmpty()) return other;
+	area.Add(other);
+	return area;
+}
+
 TileArea Station::GetTileArea(StationType type) const
 {
 	switch (type) {
-		case StationType::Rail: return this->metro_platform.IsEmpty() ? TileArea{this->train_station} : this->metro_platform;
+		case StationType::Rail: return CombinedArea(this->train_station, this->metro_platform);
 		case StationType::Airport: return this->airport;
-		case StationType::Truck: return this->metro_road_stop.IsEmpty() ? TileArea{this->truck_station} : this->metro_road_stop;
-		case StationType::Bus: return this->metro_road_stop.IsEmpty() ? TileArea{this->bus_station} : this->metro_road_stop;
+		case StationType::Truck: return CombinedArea(this->truck_station, this->metro_road_stop);
+		case StationType::Bus: return CombinedArea(this->bus_station, this->metro_road_stop);
 		case StationType::Dock:
 		case StationType::Oilrig: return this->docking_station;
 		default: NOT_REACHED();
@@ -723,7 +737,6 @@ static CommandCost BuildStationPart(Station **st, DoCommandFlags flags, bool reu
 			return CommandCost(CMD_ERROR);
 		}
 
-		if ((*st)->HasMetroStop()) return CMD_ERROR;
 		CommandCost ret = CheckStationSpread((*st)->spread, area);
 		if (ret.Failed()) return ret;
 	} else {
@@ -805,7 +818,77 @@ void Station::AfterStationTileSetChange(bool adding, StationType type)
 
 }
 
-CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length)
+static CommandCost FindJoiningStation(StationID existing_station, StationID station_to_join, bool adjacent, TileArea ta, Station **st);
+static TileArea MakeStationAreaSmaller(BaseStation *st, TileArea ta, bool (*func)(BaseStation *, TileIndex));
+static void MakeStationSpreadAreaSmaller(BaseStation *st);
+
+/**
+ * The stations with an underground part on a tile: a train platform and a road stop, either of which may be absent.
+ * @param tile The tile.
+ * @return The station of the platform and of the road stop, or StationID::Invalid() where there is none.
+ */
+std::array<StationID, 2> GetMetroStationsAt(TileIndex tile)
+{
+	return {HasMetroRail() ? GetRailStationAt({tile, RailLayer::Underground}) : StationID::Invalid(), HasMetroRoad() ? GetMetroRoadStopAt(tile) : StationID::Invalid()};
+}
+
+/**
+ * Whether the station has an underground road stop of the given kind.
+ * @param type Bus or truck.
+ * @return True when any of its underground stop tiles is of that kind.
+ */
+bool Station::HasMetroRoadStop(RoadStopType type) const
+{
+	for (TileIndex tile : this->metro_road_stop) {
+		if (GetMetroRoadStopAt(tile) == this->index && GetMetroRoadStopType(tile) == type) return true;
+	}
+	return false;
+}
+
+static bool TileBelongsToMetroPlatform(BaseStation *st, TileIndex tile)
+{
+	return GetRailStationAt({tile, RailLayer::Underground}) == st->index;
+}
+
+static bool TileBelongsToMetroRoadStop(BaseStation *st, TileIndex tile)
+{
+	return GetMetroRoadStopAt(tile) == st->index;
+}
+
+/**
+ * Check and prepare the station an underground part joins, as building a surface station part does:
+ * it joins a station of the company on or next to its tiles, or the one picked for a distant join, or else becomes a new station.
+ * @param flags Command flags.
+ * @param area The tiles of the new part.
+ * @param station_to_join Station picked to join, NEW_STATION to build a separate station, or StationID::Invalid() to join what is near.
+ * @param adjacent Build a separate station even next to an existing one.
+ * @param name_class How to name a new station.
+ * @param[out] station The station the part belongs to; only set when executing.
+ * @return The error, if any.
+ */
+static CommandCost PrepareMetroStationPart(DoCommandFlags flags, TileArea area, StationID station_to_join, bool adjacent, StationNaming name_class, Station **station)
+{
+	const bool reuse = station_to_join != NEW_STATION;
+	if (!reuse) station_to_join = StationID::Invalid();
+	if (station_to_join != StationID::Invalid() && (!_settings_game.station.distant_join_stations || !Station::IsValidID(station_to_join))) return CMD_ERROR;
+
+	CommandCost ret = FindJoiningStation(StationID::Invalid(), station_to_join, adjacent, area, station);
+	if (ret.Failed()) return ret;
+	return BuildStationPart(station, flags, reuse, area, name_class);
+}
+
+/**
+ * Build a straight underground train platform, laying the track it needs. Like a surface platform it joins a station on or next to it.
+ * @param flags Command flags.
+ * @param tile The northern tile of the platform.
+ * @param railtype Rail type of new track.
+ * @param axis Direction of the platform.
+ * @param length Number of tiles along the axis.
+ * @param station_to_join Station picked to join, NEW_STATION to build a separate station, or StationID::Invalid() to join what is near.
+ * @param adjacent Build a separate station even next to an existing one.
+ * @return The cost or the error.
+ */
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length, StationID station_to_join, bool adjacent)
 {
 	if (!Company::IsValidID(_current_company) || !IsValidTile(tile) ||
 			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
@@ -829,7 +912,7 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType 
 	}
 
 	Station *station = nullptr;
-	CommandCost station_cost = BuildStationPart(&station, flags, false, area, StationNaming::Rail);
+	CommandCost station_cost = PrepareMetroStationPart(flags, area, station_to_join, adjacent, StationNaming::Rail, &station);
 	if (station_cost.Failed()) return station_cost;
 	if (!flags.Test(DoCommandFlag::Execute)) return cost;
 
@@ -841,60 +924,78 @@ CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType 
 		SetMetroPlatformTile(part, station->index);
 	}
 	station->AddFacility(StationFacility::Train, area.tile);
-	station->metro_platform = area;
+	station->metro_platform.Add(area);
 	station->spread.Add(area);
 	Company::Get(station->owner)->infrastructure.station += length;
+	SetWindowClassesDirty(WindowClass::VehicleOrders);
 	station->AfterStationTileSetChange(true, StationType::Rail);
 	return cost;
 }
 
-CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail)
+/**
+ * Remove the underground train platform tiles in an area, as removing part of a surface station does.
+ * A station left without parts stays a little while, as a surface station does.
+ * @param flags Command flags.
+ * @param end One corner of the area.
+ * @param start The other corner.
+ * @param keep_rail Leave the track under the platforms.
+ * @return The cost or the error.
+ */
+CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex end, TileIndex start, bool keep_rail)
 {
-	if (!Company::IsValidID(_current_company)) return CMD_ERROR;
-	Station *station = Station::GetIfValid(GetRailStationAt({tile, RailLayer::Underground}));
-	if (station == nullptr || station->metro_platform.IsEmpty()) return CMD_ERROR;
-	if (station->owner != _current_company) return CheckOwnership(station->owner);
+	if (!Company::IsValidID(_current_company) || !IsValidTile(start) || !IsValidTile(end) || !HasMetroRail()) return CMD_ERROR;
 
-	const TileArea area = station->metro_platform;
-	const Track track = FindFirstTrack(GetMetroTrackBits({tile, RailLayer::Underground}));
 	CommandCost cost(ExpensesType::Construction);
-	for (TileIndex part : area) {
-		RailLocation location{part, RailLayer::Underground};
-		if (GetReservedTrackbits(location).Any() || HasVehicleOnTile(part, [](const Vehicle *vehicle) {
+	std::vector<TileIndex> tiles;
+	std::vector<Station *> stations;
+	for (TileIndex part : TileArea(start, end)) {
+		Station *station = Station::GetIfValid(GetRailStationAt({part, RailLayer::Underground}));
+		if (station == nullptr) continue;
+		CommandCost owner = CheckOwnership(station->owner);
+		if (owner.Failed()) return owner;
+		if (GetReservedTrackbits({part, RailLayer::Underground}).Any() || HasVehicleOnTile(part, [](const Vehicle *vehicle) {
 			return vehicle->type == VehicleType::Train && Train::From(vehicle)->rail_layer == RailLayer::Underground;
 		})) return CommandCost(STR_ERROR_TRAIN_IN_THE_WAY);
 		cost.AddCost(_price[Price::ClearStationRail]);
 		if (!keep_rail) cost.AddCost(RailClearCost(RAILTYPE_RAIL) + _price[Price::ClearTunnel]);
+		tiles.push_back(part);
+		if (std::ranges::find(stations, station) == stations.end()) stations.push_back(station);
 	}
+	if (tiles.empty()) return CommandCost(STR_ERROR_THERE_IS_NO_STATION);
 	if (!flags.Test(DoCommandFlag::Execute)) return cost;
 
-	for (TileIndex part : area) {
+	for (TileIndex part : tiles) {
+		Company::Get(Station::Get(GetRailStationAt({part, RailLayer::Underground}))->owner)->infrastructure.station--;
+		const Track track = FindFirstTrack(GetMetroTrackBits({part, RailLayer::Underground}));
 		SetMetroPlatformTile(part, StationID::Invalid());
 		if (!keep_rail) {
 			[[maybe_unused]] CommandCost rail = Command<Commands::RemoveMetroTrack>::Do(DoCommandFlag::Execute, part, track);
 			assert(rail.Succeeded());
 		}
 	}
-	Company::Get(station->owner)->infrastructure.station -= area.w * area.h;
-	station->metro_platform = {};
-	station->spread = {};
-	station->facilities.Reset(StationFacility::Train);
-	station->AfterStationTileSetChange(false, StationType::Rail);
-	delete station;
+	for (Station *station : stations) {
+		station->metro_platform = MakeStationAreaSmaller(station, station->metro_platform, TileBelongsToMetroPlatform);
+		MakeStationSpreadAreaSmaller(station);
+		if (station->metro_platform.IsEmpty() && station->train_station.IsEmpty()) station->facilities.Reset(StationFacility::Train);
+		SetWindowClassesDirty(WindowClass::VehicleOrders);
+		station->AfterStationTileSetChange(false, StationType::Rail);
+	}
 	return cost;
 }
 
 /**
- * Build a straight underground drive-through road stop as a station of its own, laying the road it needs.
+ * Build a straight underground drive-through road stop, laying the road it needs. Like a surface stop it joins a station on or next to it.
  * @param flags Command flags.
  * @param tile The northern tile of the stop.
  * @param roadtype Road or tram type of the stop.
  * @param stop_type Bus or truck stop.
  * @param axis Direction of the road through the stop.
  * @param length Number of tiles along the axis.
+ * @param station_to_join Station picked to join, NEW_STATION to build a separate station, or StationID::Invalid() to join what is near.
+ * @param adjacent Build a separate station even next to an existing one.
  * @return The cost or the error.
  */
-CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length)
+CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length, StationID station_to_join, bool adjacent)
 {
 	if (!Company::IsValidID(_current_company) || !IsValidTile(tile) || !ValParamRoadType(roadtype) || stop_type >= RoadStopType::End ||
 			(axis != Axis::X && axis != Axis::Y) || length == 0 || Town::GetNumItems() == 0) return CMD_ERROR;
@@ -918,7 +1019,7 @@ CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType
 	}
 
 	Station *station = nullptr;
-	CommandCost station_cost = BuildStationPart(&station, flags, false, area, StationNaming::Road);
+	CommandCost station_cost = PrepareMetroStationPart(flags, area, station_to_join, adjacent, StationNaming::Road, &station);
 	if (station_cost.Failed()) return station_cost;
 	if (!flags.Test(DoCommandFlag::Execute)) return cost;
 
@@ -931,45 +1032,57 @@ CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType
 		SetMetroRoadStopTile(part, station->index, stop_type);
 	}
 	station->AddFacility(stop_type == RoadStopType::Bus ? StationFacility::BusStop : StationFacility::TruckStop, area.tile);
-	station->metro_road_stop = area;
+	station->metro_road_stop.Add(area);
 	station->metro_road_stop_type = stop_type;
 	station->spread.Add(area);
 	Company::Get(station->owner)->infrastructure.station += length;
+	SetWindowClassesDirty(WindowClass::VehicleOrders);
 	station->AfterStationTileSetChange(true, stop_type == RoadStopType::Bus ? StationType::Bus : StationType::Truck);
 	return cost;
 }
 
 /**
- * Remove a whole underground road stop, leaving the road it stands on.
+ * Remove the underground road stop tiles in an area, leaving the road they stand on.
+ * A station left without parts stays a little while, as a surface station does.
  * @param flags Command flags.
- * @param tile Any tile of the stop.
+ * @param end One corner of the area.
+ * @param start The other corner.
  * @return The cost or the error.
  */
-CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex tile)
+CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex end, TileIndex start)
 {
-	if (!Company::IsValidID(_current_company) || !IsValidTile(tile)) return CMD_ERROR;
-	Station *station = Station::GetIfValid(GetMetroRoadStopAt(tile));
-	if (station == nullptr || station->metro_road_stop.IsEmpty()) return CommandCost(STR_ERROR_THERE_IS_NO_STATION);
-	if (station->owner != _current_company) return CheckOwnership(station->owner);
+	if (!Company::IsValidID(_current_company) || !IsValidTile(start) || !IsValidTile(end) || !HasMetroRoad()) return CMD_ERROR;
 
-	const TileArea area = station->metro_road_stop;
-	const RoadStopType stop_type = station->metro_road_stop_type;
 	CommandCost cost(ExpensesType::Construction);
-	for (TileIndex part : area) {
+	std::vector<TileIndex> tiles;
+	std::vector<Station *> stations;
+	for (TileIndex part : TileArea(start, end)) {
+		Station *station = Station::GetIfValid(GetMetroRoadStopAt(part));
+		if (station == nullptr) continue;
+		CommandCost owner = CheckOwnership(station->owner);
+		if (owner.Failed()) return owner;
 		if (HasVehicleOnTile(part, [](const Vehicle *v) {
 			return v->type == VehicleType::Road && RoadVehicle::From(v)->road_layer == RailLayer::Underground;
 		})) return CommandCost(STR_ERROR_ROAD_VEHICLE_IN_THE_WAY);
-		cost.AddCost(_price[stop_type == RoadStopType::Bus ? Price::ClearStationBus : Price::ClearStationTruck]);
+		cost.AddCost(_price[GetMetroRoadStopType(part) == RoadStopType::Bus ? Price::ClearStationBus : Price::ClearStationTruck]);
+		tiles.push_back(part);
+		if (std::ranges::find(stations, station) == stations.end()) stations.push_back(station);
 	}
+	if (tiles.empty()) return CommandCost(STR_ERROR_THERE_IS_NO_STATION);
 	if (!flags.Test(DoCommandFlag::Execute)) return cost;
 
-	for (TileIndex part : area) SetMetroRoadStopTile(part, StationID::Invalid(), RoadStopType::Bus);
-	Company::Get(station->owner)->infrastructure.station -= area.w * area.h;
-	station->metro_road_stop = {};
-	station->spread = {};
-	station->facilities.Reset(stop_type == RoadStopType::Bus ? StationFacility::BusStop : StationFacility::TruckStop);
-	station->AfterStationTileSetChange(false, stop_type == RoadStopType::Bus ? StationType::Bus : StationType::Truck);
-	delete station;
+	for (TileIndex part : tiles) {
+		Company::Get(Station::Get(GetMetroRoadStopAt(part))->owner)->infrastructure.station--;
+		SetMetroRoadStopTile(part, StationID::Invalid(), RoadStopType::Bus);
+	}
+	for (Station *station : stations) {
+		station->metro_road_stop = MakeStationAreaSmaller(station, station->metro_road_stop, TileBelongsToMetroRoadStop);
+		MakeStationSpreadAreaSmaller(station);
+		if (station->bus_stops == nullptr && !station->HasMetroRoadStop(RoadStopType::Bus)) station->facilities.Reset(StationFacility::BusStop);
+		if (station->truck_stops == nullptr && !station->HasMetroRoadStop(RoadStopType::Truck)) station->facilities.Reset(StationFacility::TruckStop);
+		SetWindowClassesDirty(WindowClass::VehicleOrders);
+		station->AfterStationTileSetChange(false, StationType::Bus);
+	}
 	return cost;
 }
 
@@ -1873,7 +1986,11 @@ restart:
  */
 static void MakeStationSpreadAreaSmaller(BaseStation *st)
 {
-	static constexpr auto func = [](BaseStation *st, TileIndex tile) { return IsTileType(tile, TileType::Station) && GetStationIndex(tile) == st->index; };
+	static constexpr auto func = [](BaseStation *st, TileIndex tile) {
+		if (IsTileType(tile, TileType::Station) && GetStationIndex(tile) == st->index) return true;
+		const auto [platform, road_stop] = GetMetroStationsAt(tile);
+		return platform == st->index || road_stop == st->index;
+	};
 	st->spread = MakeStationAreaSmaller(st, st->spread, func);
 }
 
@@ -2003,9 +2120,9 @@ CommandCost RemoveFromRailBaseStation(TileArea ta, std::vector<T *> &affected_st
 		MakeStationSpreadAreaSmaller(st);
 		UpdateStationSignCoord(st);
 
-		/* if we deleted the whole station, delete the train facility. */
+		/* if we deleted the whole station, delete the train facility, unless the station also has platforms underground. */
 		if (st->train_station.IsEmpty()) {
-			st->facilities.Reset(StationFacility::Train);
+			if (!Station::IsExpected(st) || Station::From(st)->metro_platform.IsEmpty()) st->facilities.Reset(StationFacility::Train);
 			SetWindowClassesDirty(WindowClass::VehicleOrders);
 			SetWindowWidgetDirty(WindowClass::StationView, st->index, WID_SV_TRAINS);
 			MarkCatchmentTilesDirty();
@@ -2450,8 +2567,8 @@ static CommandCost RemoveRoadStop(TileIndex tile, DoCommandFlags flags, int repl
 		if (*primary_stop == cur_stop) {
 			/* removed the first stop in the list */
 			*primary_stop = cur_stop->next;
-			/* removed the only stop? */
-			if (*primary_stop == nullptr) {
+			/* removed the only stop, and the station has none of this kind underground either? */
+			if (*primary_stop == nullptr && !st->HasMetroRoadStop(is_truck ? RoadStopType::Truck : RoadStopType::Bus)) {
 				st->facilities.Reset(is_truck ? StationFacility::TruckStop : StationFacility::BusStop);
 				SetWindowClassesDirty(WindowClass::VehicleOrders);
 			}
