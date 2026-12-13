@@ -62,6 +62,7 @@ SignalType GetRailSignalType(RailLocation location, Track track);
 void SetRailSignalGreen(RailLocation location, Trackdir direction, bool green);
 
 StationID GetRailStationAt(RailLocation location);
+std::array<StationID, 2> GetMetroStationsAt(TileIndex tile);
 uint GetRailPlatformLength(RailLocation location, DiagDirection direction = DiagDirection::Invalid);
 
 CommandCost CheckMetroPlatformTile(TileIndex tile, RailType railtype, Track track);

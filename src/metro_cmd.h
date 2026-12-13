@@ -37,9 +37,9 @@ CommandCost CmdRemoveMetroSignalTrack(DoCommandFlags flags, TileIndex tile, Tile
 CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, RailType railtype, Track track);
 CommandCost CmdRemoveMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, Track track);
 
-CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length);
+CommandCost CmdBuildMetroStation(DoCommandFlags flags, TileIndex tile, RailType railtype, Axis axis, uint8_t length, StationID station_to_join, bool adjacent);
 CommandCost CmdConvertMetroRail(DoCommandFlags flags, TileIndex tile, TileIndex area_start, RailType totype, bool diagonal);
-CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex tile, bool keep_rail);
+CommandCost CmdRemoveMetroStation(DoCommandFlags flags, TileIndex end, TileIndex start, bool keep_rail);
 
 CommandCost CmdBuildMetroRoad(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadBits bits);
 CommandCost CmdRemoveMetroRoad(DoCommandFlags flags, TileIndex tile, RoadTramType rtt, RoadBits bits);
@@ -48,8 +48,8 @@ CommandCost CmdRemoveMetroRoadLong(DoCommandFlags flags, TileIndex end_tile, Til
 CommandCost CmdBuildMetroRoadPortal(DoCommandFlags flags, TileIndex tile, DiagDirection direction);
 CommandCost CmdRemoveMetroRoadPortal(DoCommandFlags flags, TileIndex tile);
 CommandCost CmdConvertMetroRoad(DoCommandFlags flags, TileIndex tile, TileIndex area_start, RoadType totype, bool diagonal);
-CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length);
-CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex tile);
+CommandCost CmdBuildMetroRoadStop(DoCommandFlags flags, TileIndex tile, RoadType roadtype, RoadStopType stop_type, Axis axis, uint8_t length, StationID station_to_join, bool adjacent);
+CommandCost CmdRemoveMetroRoadStop(DoCommandFlags flags, TileIndex end, TileIndex start);
 
 DEF_CMD_TRAIT(Commands::BuildMetroTrack, CmdBuildMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)
 DEF_CMD_TRAIT(Commands::RemoveMetroTrack, CmdRemoveMetroTrack, CommandFlags{}, CommandType::LandscapeConstruction)

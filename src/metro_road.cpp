@@ -289,9 +289,14 @@ RoadStopType GetMetroRoadStopType(TileIndex tile)
 
 bool CanRoadVehicleUseMetroStop(const RoadVehicle *v, const Station *st)
 {
-	if (st->metro_road_stop.IsEmpty() || st->metro_road_stop_type != (v->IsBus() ? RoadStopType::Bus : RoadStopType::Truck)) return false;
-	RoadType type = GetMetroRoadType({st->metro_road_stop.tile, RailLayer::Underground}, GetRoadTramType(v->roadtype));
-	return type != INVALID_ROADTYPE && v->compatible_roadtypes.Test(type);
+	const RoadStopType wanted = v->IsBus() ? RoadStopType::Bus : RoadStopType::Truck;
+	for (TileIndex tile : st->metro_road_stop) {
+		const MetroRoadCell *cell = FindMetroRoadCell(tile);
+		if (cell == nullptr || cell->station != st->index || cell->stop_type != wanted) continue;
+		RoadType type = cell->GetType(GetRoadTramType(v->roadtype));
+		if (type != INVALID_ROADTYPE && v->compatible_roadtypes.Test(type)) return true;
+	}
+	return false;
 }
 
 size_t CountMetroRoadCells()
@@ -712,10 +717,13 @@ void ValidateMetroRoadAfterLoad()
 
 	for (Station *station : Station::Iterate()) {
 		if (station->metro_road_stop.IsEmpty()) continue;
+		/* The bounds may cover tiles of other stations, but not none of the station's own. */
+		bool any = false;
 		for (TileIndex tile : station->metro_road_stop) {
 			const MetroRoadCell *cell = FindMetroRoadCell(tile);
-			if (cell == nullptr || cell->station != station->index) SlErrorCorrupt("Underground road stop without stop cells");
+			if (cell != nullptr && cell->station == station->index) any = true;
 		}
+		if (!any) SlErrorCorrupt("Underground road stop without stop cells");
 		station->spread.Add(station->metro_road_stop);
 	}
 
