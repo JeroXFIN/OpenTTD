@@ -49,6 +49,7 @@
 #include "zoom_func.h"
 
 #include "table/sprites.h"
+#include "metro_sprites.h"
 #include "table/strings.h"
 
 #include <set>
@@ -72,93 +73,30 @@ void SetMetroView(bool underground)
 	InvalidateWindowData(WindowClass::BuildToolbar, TransportType::Road);
 }
 
-/** Sprite for one track piece without ground, as used for junctions and reservation overlays. */
-static SpriteID GetSingleTrackSprite(const RailTypeInfo *rti, Track track)
+/** Lay every tunnel bed before adding the running rails so that junctions stay open. */
+static void DrawMetroTrackPieces(TrackBits tracks, TrackBits reserved)
 {
-	switch (track) {
-		case Track::X: return rti->base_sprites.single_x;
-		case Track::Y: return rti->base_sprites.single_y;
-		case Track::Upper: return rti->base_sprites.single_n;
-		case Track::Lower: return rti->base_sprites.single_s;
-		case Track::Left: return rti->base_sprites.single_w;
-		case Track::Right: return rti->base_sprites.single_e;
-		default: NOT_REACHED();
+	if (_cur_dpi->zoom >= ZoomLevel::Out2x) {
+		for (Track track : tracks) DrawGroundSprite(MetroSprite::Overview + to_underlying(track), PAL_NONE);
+	} else {
+		for (Track track : tracks) DrawGroundSprite(MetroSprite::Bed + to_underlying(track), PAL_NONE);
+		for (Track track : tracks) DrawGroundSprite(MetroSprite::Rails + to_underlying(track), PAL_NONE);
+	}
+	if (_settings_client.gui.show_track_reservation) {
+		for (Track track : reserved & tracks) DrawGroundSprite(MetroSprite::Reserved + to_underlying(track), PAL_NONE);
 	}
 }
 
-/** Offset of one track piece in a NewGRF rail type's ground and overlay sprites. */
-static RailTrackOffset GetOverlayTrackOffset(Track track)
+/** Indicate unfinished tunnel ends while planning. Follow the actual portal link at a ramp. */
+static void DrawMetroConnections(TileIndex tile, TrackBits tracks)
 {
-	switch (track) {
-		case Track::X: return RailTrackOffset::X;
-		case Track::Y: return RailTrackOffset::Y;
-		case Track::Upper: return RailTrackOffset::N;
-		case Track::Lower: return RailTrackOffset::S;
-		case Track::Left: return RailTrackOffset::W;
-		case Track::Right: return RailTrackOffset::E;
-		default: NOT_REACHED();
+	if (_cur_dpi->zoom > ZoomLevel::Normal) return;
+	for (DiagDirection dir = DiagDirection::Begin; dir < DiagDirection::End; ++dir) {
+		if (!tracks.Any(DiagdirReachesTracks(ReverseDiagDir(dir)))) continue;
+		RailLocation next = MetroStep({tile, RailLayer::Underground}, dir);
+		if (next.tile != INVALID_TILE && GetMetroTrackBits(next).Any(DiagdirReachesTracks(dir))) continue;
+		DrawGroundSprite(MetroSprite::Socket + to_underlying(dir), PAL_NONE);
 	}
-}
-
-/**
- * Draw track on a flat tile as DrawTrackBits does on the surface, so every rail type, monorail and
- * maglev included, looks the same underground as above.
- * @param rti The rail type.
- * @param tracks The track pieces.
- * @param reserved The pieces to highlight as reserved.
- * @param barren Whether the track bed is bare earth rather than grass.
- */
-static void DrawMetroTrackPieces(const RailTypeInfo *rti, TrackBits tracks, TrackBits reserved, bool barren)
-{
-	if (tracks.None()) return;
-	if (!_settings_client.gui.show_track_reservation) reserved = {};
-	reserved &= tracks;
-
-	if (rti->UsesOverlay()) {
-		/* NewGRF rail types: the caller drew the ground, so add the track bed and then the rails. */
-		const bool no_combine = rti->flags.Test(RailTypeFlag::NoSpriteCombine);
-		SpriteID ground = GetCustomRailSprite(rti, INVALID_TILE, no_combine ? RailSpriteType::GroundComplete : RailSpriteType::Ground);
-		SpriteID overlay = GetCustomRailSprite(rti, INVALID_TILE, RailSpriteType::Overlay);
-		if (no_combine) {
-			DrawGroundSprite(ground + tracks.base() - 1, PAL_NONE);
-		} else if (tracks == TRACK_BIT_CROSS) {
-			DrawGroundSprite(ground + RailTrackOffset::CrossingXY, PAL_NONE);
-		} else if (tracks.Count() == 1 || tracks == TRACK_BIT_HORZ || tracks == TRACK_BIT_VERT) {
-			for (Track track : tracks) DrawGroundSprite(ground + GetOverlayTrackOffset(track), PAL_NONE);
-		} else {
-			static constexpr RailTrackOffset junctions[] = {RailTrackOffset::JunctionSW, RailTrackOffset::JunctionNE, RailTrackOffset::JunctionSE, RailTrackOffset::JunctionNW, RailTrackOffset::JunctionNSEW};
-			DrawGroundSprite(ground + junctions[GetJunctionGroundSpriteOffset(tracks)], PAL_NONE);
-			for (Track track : tracks) {
-				if (!reserved.Test(track)) DrawGroundSprite(overlay + GetOverlayTrackOffset(track), PAL_NONE);
-			}
-		}
-		for (Track track : reserved) DrawGroundSprite(overlay + GetOverlayTrackOffset(track), PALETTE_CRASH);
-		return;
-	}
-
-	/* Original rail types: one sprite holds the ground and the track, except at junctions. */
-	SpriteID image;
-	bool junction = false;
-	switch (tracks.base()) {
-		case TrackBits{Track::Y}.base(): image = rti->base_sprites.track_y; break;
-		case TrackBits{Track::X}.base(): image = rti->base_sprites.track_y + 1; break;
-		case TrackBits{Track::Upper}.base(): image = rti->base_sprites.track_y + 2; break;
-		case TrackBits{Track::Lower}.base(): image = rti->base_sprites.track_y + 3; break;
-		case TrackBits{Track::Right}.base(): image = rti->base_sprites.track_y + 4; break;
-		case TrackBits{Track::Left}.base(): image = rti->base_sprites.track_y + 5; break;
-		case TRACK_BIT_CROSS.base(): image = rti->base_sprites.track_y + 6; break;
-		case TRACK_BIT_HORZ.base(): image = rti->base_sprites.track_ns; break;
-		case TRACK_BIT_VERT.base(): image = rti->base_sprites.track_ns + 1; break;
-		default:
-			junction = true;
-			image = rti->base_sprites.ground + GetJunctionGroundSpriteOffset(tracks);
-			break;
-	}
-	DrawGroundSprite(image, barren ? PALETTE_TO_BARE_LAND : PAL_NONE);
-	if (junction) {
-		for (Track track : tracks) DrawGroundSprite(GetSingleTrackSprite(rti, track), PAL_NONE);
-	}
-	for (Track track : reserved) DrawGroundSprite(GetSingleTrackSprite(rti, track), PALETTE_CRASH);
 }
 
 /** Whether signals are drawn on the right side of the track, matching surface rail. */
@@ -217,62 +155,43 @@ static void DrawMetroSignal(const TileInfo *ti, const RailTypeInfo *rti, Trackdi
 		sprite = (type == SignalType::Block && variant == SignalVariant::Electric) ? SPR_ORIGINAL_SIGNALS_BASE : SPR_SIGNALS_BASE - 16;
 		sprite += to_underlying(type) * 16 + to_underlying(variant) * 64 + drawing.image * 2 + to_underlying(condition) + (type >= SignalType::Path ? 64 : 0);
 	}
+	if (_cur_dpi->zoom <= ZoomLevel::Normal) {
+		AddSortableSpriteToDraw(MetroSprite::Signal + green, PAL_NONE, ti->x + offset.x, ti->y + offset.y, ti->z, {{}, {1, 1, 16}, {}});
+	}
 	AddSortableSpriteToDraw(sprite, PAL_NONE, ti->x + offset.x, ti->y + offset.y, ti->z, {{}, {1, 1, BB_HEIGHT_UNDER_BRIDGE}, {}});
 }
 
-/** Flat ground matching the surface above, so fields, water, towns and terrain stay recognisable underground. */
-static SpriteID GetMetroViewGround(TileIndex tile)
+/** Draw only the plan of the surface. Keep streets continuous beneath the metro. */
+static void DrawMetroMap(TileIndex tile)
 {
+	TrackBits tracks;
+	SpriteID ground = MetroSprite::Ground;
 	switch (GetTileType(tile)) {
-		case TileType::Water: return IsWaterTile(tile) ? SPR_FLAT_WATER_TILE : SPR_FLAT_GRASS_TILE;
+		case TileType::Water: ground = MetroSprite::Water; break;
 		case TileType::House:
-		case TileType::Station:
 		case TileType::Industry:
 		case TileType::Object:
-			return SPR_CONCRETE_GROUND;
-		case TileType::Clear:
-			if (IsSnowTile(tile) || IsClearGround(tile, ClearGround::Desert)) return SPR_FLAT_SNOW_DESERT_TILE;
-			if (IsClearGround(tile, ClearGround::Rough) || IsClearGround(tile, ClearGround::Rocks)) return SPR_FLAT_ROUGH_LAND;
-			return SPR_FLAT_GRASS_TILE;
-		case TileType::Trees:
-			switch (GetTreeGround(tile)) {
-				case TreeGround::SnowOrDesert: case TreeGround::RoughSnow: return SPR_FLAT_SNOW_DESERT_TILE;
-				case TreeGround::Rough: return SPR_FLAT_ROUGH_LAND;
-				default: return SPR_FLAT_GRASS_TILE;
-			}
-		default: return SPR_FLAT_GRASS_TILE;
-	}
-}
-
-/** Road pieces by #RoadBits, the same original sprites the surface uses for flat road. */
-static constexpr std::array<SpriteID, 16> _metro_view_road_sprites = {
-	0, 0x546, 0x545, 0x53B, 0x544, 0x534, 0x53E, 0x539,
-	0x543, 0x53C, 0x535, 0x538, 0x53D, 0x537, 0x53A, 0x536
-};
-
-/** Draw the roads and rails of the surface, so lines can be laid out against the streets above. */
-static void DrawMetroViewSurfaceGuides(TileIndex tile)
-{
-	switch (GetTileType(tile)) {
+			ground = MetroSprite::Block + (TileX(tile) * 7 + TileY(tile) * 5) % 3;
+			break;
 		case TileType::Road:
 			if (IsNormalRoad(tile)) {
-				SpriteID road = _metro_view_road_sprites[GetAllRoadBits(tile).base()];
-				if (road != 0) DrawGroundSprite(road, PAL_NONE);
+				ground = MetroSprite::Street + GetAllRoadBits(tile).base();
 			} else if (IsLevelCrossing(tile)) {
-				DrawGroundSprite(GetSingleTrackSprite(GetRailTypeInfo(GetRailType(tile)), GetCrossingRailTrack(tile)), PAL_NONE);
+				tracks.Set(GetCrossingRailTrack(tile));
+				ground = MetroSprite::Street + AxisToRoadBits(GetCrossingRoadAxis(tile)).base();
 			}
 			break;
 		case TileType::Railway:
-			if (IsPlainRail(tile)) {
-				const RailTypeInfo *rti = GetRailTypeInfo(GetRailType(tile));
-				for (Track track : GetTrackBits(tile)) DrawGroundSprite(GetSingleTrackSprite(rti, track), PAL_NONE);
-			}
+			if (IsPlainRail(tile)) tracks = GetTrackBits(tile);
 			break;
 		case TileType::Station:
-			if (HasStationRail(tile)) DrawGroundSprite(GetSingleTrackSprite(GetRailTypeInfo(GetRailType(tile)), GetRailStationTrack(tile)), PAL_NONE);
+			ground = MetroSprite::Block;
+			if (HasStationRail(tile)) tracks.Set(GetRailStationTrack(tile));
 			break;
 		default: break;
 	}
+	DrawGroundSprite(ground, PAL_NONE);
+	for (Track track : tracks) DrawGroundSprite(MetroSprite::SurfaceRail + to_underlying(track), PAL_NONE);
 }
 
 /** Outline the tile in blue, placed like the game's own tile selection, which lifts the sprite by 7. */
@@ -324,61 +243,37 @@ static void DrawMetroRoadCell(TileInfo *ti, const MetroRoadCell &cell)
 	if (cell.downhill != DiagDirection::Invalid) DrawMetroPortalOutline();
 }
 
-/**
- * Draw a tile of the underground view. The surface shows through dimmed, in its own colours and
- * with its roads and rails, while the metro is drawn at full brightness on a lit tunnel bed.
- */
+/** Draw the underground plan at its fixed rail datum. */
 void DrawMetroViewTile(TileInfo *ti)
 {
-	TileIndex tile = ti->tile;
-	const MetroCell *cell = GetMetroCell(tile);
-	const MetroPortal *portal = GetMetroPortalAt(tile);
+	const TileIndex tile = ti->tile;
+	DrawMetroMap(tile);
+	if (const MetroPortal *portal = GetMetroPortalAt(tile); portal != nullptr) {
+		DrawMetroTrackPieces(TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile));
+		DrawGroundSprite(MetroSprite::Ramp + to_underlying(portal->towards_metro), PAL_NONE);
+		return;
+	}
 
-	if (cell == nullptr && portal == nullptr) {
+	const MetroCell *cell = GetMetroCell(tile);
+	if (cell == nullptr) {
 		if (const MetroRoadCell *road = GetMetroRoadCell(tile); road != nullptr) {
 			DrawMetroRoadCell(ti, *road);
-			return;
-		}
-		if (IsMetroRoadPortal(tile)) {
-			/* The surface road that leads into a portal, marked so portals are easy to find. */
-			DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
-			DrawMetroViewSurfaceGuides(tile);
+		} else if (IsMetroRoadPortal(tile)) {
 			DrawMetroPortalOutline();
-			return;
 		}
-		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
-		DrawMetroViewSurfaceGuides(tile);
-		/* Looking up through the ground: dim everything that is on the surface, twice, so surface
-		 * rail is clearly fainter than the metro. */
-		SpriteID dim = SPR_FLAT_BARE_LAND;
-		SetBit(dim, PALETTE_MODIFIER_TRANSPARENT);
-		DrawGroundSprite(dim, PALETTE_TO_TRANSPARENT);
-		DrawGroundSprite(dim, PALETTE_TO_TRANSPARENT);
 		return;
 	}
 
-	const RailTypeInfo *rti = GetRailTypeInfo(portal != nullptr ? GetRailType(tile) : cell->railtype);
-	if (portal != nullptr) {
-		/* The surface rail that leads into a portal, marked so portals are easy to find. */
-		DrawGroundSprite(GetMetroViewGround(tile), PAL_NONE);
-		DrawMetroTrackPieces(rti, TrackBits{DiagDirToDiagTrack(portal->towards_metro)}, GetReservedTrackbits(tile), false);
-		DrawMetroPortalOutline();
-		return;
+	const RailTypeInfo *rti = GetRailTypeInfo(cell->railtype);
+	DrawMetroTrackPieces(cell->tracks, cell->reservation);
+	if (cell->downhill != DiagDirection::Invalid) {
+		DrawGroundSprite(MetroSprite::Ramp + to_underlying(cell->downhill), PAL_NONE);
+	} else if (cell->station != StationID::Invalid()) {
+		DrawGroundSprite(MetroSprite::Platform + to_underlying(FindFirstTrack(cell->tracks)), PAL_NONE);
+	} else if (HasRailCatenaryDrawn(cell->railtype) && _cur_dpi->zoom <= ZoomLevel::Normal) {
+		DrawMetroCatenary(ti, cell->railtype, cell->tracks);
 	}
-
-	/* The tunnel bed of the metro line. */
-	DrawGroundSprite(SPR_FLAT_BARE_LAND, PAL_NONE);
-	DrawMetroTrackPieces(rti, cell->tracks, cell->reservation, true);
-	if (HasRailCatenaryDrawn(cell->railtype) && cell->station == StationID::Invalid()) DrawMetroCatenary(ti, cell->railtype, cell->tracks);
-
-	/* The ramp of a portal climbs to the surface here; nothing else can be built on it. */
-	if (cell->downhill != DiagDirection::Invalid) DrawMetroPortalOutline();
-
-	if (cell->station != StationID::Invalid()) {
-		Axis axis = cell->tracks.Test(Track::X) ? Axis::X : Axis::Y;
-		const DrawTileSprites *layout = GetStationTileLayout(StationType::Rail, axis == Axis::X ? 0 : 1);
-		DrawRailTileSeq(ti, layout, TransparencyOption::Buildings, rti->GetRailtypeSpriteOffset(), 0, GetCompanyPalette(cell->owner));
-	}
+	DrawMetroConnections(tile, cell->tracks);
 
 	for (Trackdir trackdir : cell->signals) {
 		Track track = TrackdirToTrack(trackdir);
@@ -386,7 +281,6 @@ void DrawMetroViewTile(TileInfo *ti)
 	}
 }
 
-/** Draw the descending cutting of a portal ramp on the surface. */
 /** Draw the entrance of an underground road portal on the hillside, like a road tunnel entrance. */
 static void DrawMetroRoadSurfaceTile(const TileInfo *ti, const MetroRoadCell &cell, const DiagDirectionIndexArray<SpriteBounds> &roof_bounds,
 		const DiagDirectionIndexArray<SpriteBounds> &rear_sep, const DiagDirectionIndexArray<SpriteBounds> &front_sep)
@@ -434,6 +328,13 @@ static void DrawMetroRoadSurfaceTile(const TileInfo *ti, const MetroRoadCell &ce
 void DrawMetroSurfaceTile(const TileInfo *ti)
 {
 	const MetroCell *cell = GetMetroCell(ti->tile);
+	if (cell != nullptr && cell->station != StationID::Invalid()) {
+		/* One cosmetic wayfinding post per platform. Never change the surface tile. */
+		if (Station::Get(cell->station)->metro_platform.tile == ti->tile && !IsInvisibilitySet(TransparencyOption::Signs)) {
+			AddSortableSpriteToDraw(MetroSprite::Entrance, PAL_NONE, ti->x + 14, ti->y + 14, ti->z, {{}, {1, 1, 28}, {}});
+		}
+		return;
+	}
 	const MetroRoadCell *road_cell = cell == nullptr ? GetMetroRoadCell(ti->tile) : nullptr;
 	if (road_cell != nullptr && road_cell->surface_portal == INVALID_TILE) return;
 	if (road_cell == nullptr && (cell == nullptr || cell->downhill == DiagDirection::Invalid)) return;
@@ -495,7 +396,7 @@ extern const DiagDirectionIndexArray<uint8_t> _tunnel_visibility_frame;
 
 bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 {
-	if (!HasMetroRail() && !HasMetroRoad()) return false;
+	if (!_metro_view && !HasMetroRail() && !HasMetroRoad()) return false;
 	if (v->type != VehicleType::Train && v->type != VehicleType::Road) return _metro_view;
 
 	const bool underground = IsVehicleUnderground(v);
@@ -521,22 +422,27 @@ bool IsVehicleHiddenInCurrentView(const Vehicle *v)
 
 /* Underground construction with the rail toolbar. Each click posts commands that are valid on their own, so they work in multiplayer. */
 
-/** Build a portal on surface rail, choosing the direction in which the rail runs into a hillside. */
-static void PlacePortal(TileIndex tile)
+/** Use the same end of the surface track for the quote, ramp overlay and click. */
+DiagDirection GetMetroPortalDirection(TileIndex tile)
 {
-	if (!IsPlainRailTile(tile)) {
-		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, tile, DiagDirection::NE);
-		return;
-	}
-	TrackBits tracks = GetTrackBits(tile);
-	Axis axis = tracks == TrackBits{Track::Y} ? Axis::Y : Axis::X;
-	DiagDirection first = axis == Axis::X ? DiagDirection::SW : DiagDirection::SE;
+	if (!IsValidTile(tile) || !IsPlainRailTile(tile)) return DiagDirection::NE;
+	DiagDirection first = GetTrackBits(tile) == TrackBits{Track::Y} ? DiagDirection::SE : DiagDirection::SW;
 	DiagDirection second = ReverseDiagDir(first);
-	DiagDirection chosen = first;
-	if (Command<Commands::BuildMetroPortal>::Do({}, tile, first).Failed() && Command<Commands::BuildMetroPortal>::Do({}, tile, second).Succeeded()) {
-		chosen = second;
+	if (Command<Commands::BuildMetroPortal>::Do({}, tile, first).Failed() && Command<Commands::BuildMetroPortal>::Do({}, tile, second).Succeeded()) return second;
+	return first;
+}
+
+/** Clip a proposed ramp to the map even when the command will reject it. */
+TileIndex GetMetroRampEnd(TileIndex tile, DiagDirection direction)
+{
+	if (!IsValidTile(tile) || !IsPlainRailTile(tile)) return tile;
+	const uint length = TileHeight(tile) + 1;
+	for (uint i = 0; i < length; ++i) {
+		TileIndex next = AddTileIndexDiffCWrap(tile, TileIndexDiffCByDiagDir(direction));
+		if (!IsValidTile(next)) break;
+		tile = next;
 	}
-	Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, chosen);
+	return tile;
 }
 
 /** Remove the portal whose head or entrance is on the tile. */
@@ -600,13 +506,22 @@ void PlaceMetroPortal(TileIndex tile, bool remove)
 	if (remove) {
 		RemovePortalAt(tile);
 	} else {
-		PlacePortal(tile);
+		Command<Commands::BuildMetroPortal>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcPlaySound_CONSTRUCTION_RAIL, tile, GetMetroPortalDirection(tile));
 	}
 }
 
 void PlaceMetroConvertRail(TileIndex start, TileIndex end, RailType railtype, bool diagonal)
 {
 	Command<Commands::ConvertMetroRail>::Post(STR_ERROR_CAN_T_CONVERT_RAIL, CcPlaySound_CONSTRUCTION_RAIL, end, start, railtype, diagonal);
+}
+
+/** A single-tile platform follows existing rails. A drag sets the axis explicitly. */
+Axis GetMetroStationAxis(TileIndex start, TileIndex end)
+{
+	if (TileX(start) != TileX(end)) return Axis::X;
+	if (TileY(start) != TileY(end)) return Axis::Y;
+	const MetroCell *cell = GetMetroCell(start);
+	return cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
 }
 
 void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool remove)
@@ -625,23 +540,11 @@ void PlaceMetroStation(TileIndex start, TileIndex end, RailType railtype, bool r
 		if (seen.empty()) Command<Commands::RemoveMetroStation>::Post(STR_ERROR_CAN_T_REMOVE_PART_OF_STATION, area.tile, true);
 		return;
 	}
-	Axis axis;
-	if (area.w > 1) {
-		axis = Axis::X;
-	} else if (area.h > 1) {
-		axis = Axis::Y;
-	} else {
-		const MetroCell *cell = GetMetroCell(area.tile);
-		axis = cell != nullptr && cell->tracks.Test(Track::Y) ? Axis::Y : Axis::X;
-	}
+	Axis axis = GetMetroStationAxis(start, end);
 	uint length = std::min<uint>(std::max<uint>(area.w, area.h), UINT8_MAX);
 	Command<Commands::BuildMetroStation>::Post(STR_ERROR_CAN_T_BUILD_RAILROAD_STATION, CcPlaySound_CONSTRUCTION_RAIL, area.tile, railtype, axis, static_cast<uint8_t>(length));
 }
 
-/**
- * Open the rail toolbar with underground construction switched on.
- * @return The toolbar, or nullptr when the local player has no company.
- */
 /* Underground construction with the road and tram toolbars; again every click posts self-contained commands. */
 
 void PlaceMetroRoad(TileIndex start, TileIndex end, RoadType roadtype, Axis axis, bool start_half, bool end_half, bool remove)

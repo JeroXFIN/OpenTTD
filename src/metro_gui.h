@@ -28,6 +28,11 @@ struct TileInfo;
 bool IsMetroViewActive();
 void SetMetroView(bool underground);
 
+Axis GetMetroStationAxis(TileIndex start, TileIndex end);
+DiagDirection GetMetroPortalDirection(TileIndex tile);
+TileIndex GetMetroRampEnd(TileIndex tile, DiagDirection direction);
+bool DrawMetroPreview(const TileInfo *ti, Track track);
+
 void DrawMetroViewTile(TileInfo *ti);
 void DrawMetroSurfaceTile(const TileInfo *ti);
 

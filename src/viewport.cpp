@@ -990,6 +990,8 @@ static const HighLightStyle _autorail_type[6][2] = {
  */
 static void DrawAutorailSelection(const TileInfo *ti, HighLightStyle highlight_style)
 {
+	if (IsMetroViewActive() && DrawMetroPreview(ti, static_cast<Track>(highlight_style & HT_DIR_MASK))) return;
+
 	SpriteID image;
 	PaletteID pal;
 
@@ -1156,6 +1158,7 @@ static void DrawTileSelection(const TileInfo *ti)
 			IsInsideBS(ti->y, _thd.pos.y, _thd.size.y)) {
 draw_inner:
 		if (_thd.drawstyle & HT_RECT) {
+			if (IsMetroViewActive()) DrawMetroPreview(ti, Track::Invalid);
 			if (!is_redsq) DrawTileSelectionRect(ti, _thd.make_square_red ? PALETTE_SEL_TILE_RED : PAL_NONE);
 		} else if (_thd.drawstyle & HT_POINT) {
 			/* Figure out the Z coordinate for the single dot. */
@@ -1463,6 +1466,13 @@ static void ViewportAddStationStrings(DrawPixelInfo *dpi, const std::vector<cons
 	if (small) flags.Set(ViewportStringFlag::Small);
 
 	for (const BaseStation *st : stations) {
+		if (Station::IsExpected(st) && Station::From(st)->HasMetroStop()) {
+			ViewportStringFlags compact{ViewportStringFlag::Small, ViewportStringFlag::Shadow};
+			if (auto *name = ViewportAddString(dpi, &st->sign, compact, Colours::Invalid); name != nullptr) {
+				*name = GetString(STR_STATION_NAME, st->index);
+			}
+			continue;
+		}
 		std::string *str = ViewportAddString(dpi, &st->sign, flags, (st->owner == OWNER_NONE || !st->IsInUse()) ? Colours::Grey : _company_colours[st->owner]);
 		if (str == nullptr) continue;
 

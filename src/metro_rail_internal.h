@@ -63,6 +63,7 @@ struct LayeredReservationRecord {
 std::vector<LayeredReservationRecord> GetLayeredReservationRecords();
 void RestoreLayeredReservation(const LayeredReservationRecord &record);
 
+CommandCost QuoteMetroTrack(TileIndex start, TileIndex end, RailType railtype, Track track, std::vector<TileIndex> &blocked);
 void ValidateMetroRailAfterLoad();
 
 #endif /* METRO_RAIL_INTERNAL_H */

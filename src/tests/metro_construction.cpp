@@ -18,6 +18,7 @@
 #include "../landscape.h"
 #include "../landscape_cmd.h"
 #include "../metro_cmd.h"
+#include "../metro_gui.h"
 #include "../metro_rail.h"
 #include "../metro_rail_internal.h"
 #include "../pbs.h"
@@ -345,4 +346,52 @@ TEST_CASE("Metro infrastructure transfers, recounts and clears with ordinary com
 	CHECK_FALSE(IsMetroPortalFootprint(head));
 	CHECK(Company::Get(new_owner)->infrastructure.rail[RAILTYPE_RAIL] == 0);
 	CHECK(IsTileType(head, TileType::Clear));
+}
+
+TEST_CASE("Metro preview identifies gaps without building or charging", "[metro]")
+{
+	ConstructionFixture fixture;
+	const auto start = TileXY(10, 12);
+	const auto end = TileXY(14, 12);
+	const auto gap = TileXY(12, 12);
+	MakeSea(gap);
+	const auto before = Ledger();
+	std::vector<TileIndex> blocked;
+	auto preview = QuoteMetroTrack(start, end, RAILTYPE_RAIL, Track::X, blocked);
+	REQUIRE(preview.Succeeded());
+	REQUIRE(blocked == std::vector<TileIndex>{gap});
+	CHECK(Ledger() == before);
+	auto built = Command<Commands::BuildMetroTrackLong>::Do(Execute, end, start, RAILTYPE_RAIL, Track::X);
+	REQUIRE(built.Succeeded());
+	CHECK(built.GetCost() == preview.GetCost());
+	CHECK(CountMetroTrackCells() == 4);
+	CHECK_FALSE(HasMetroTrack(gap));
+}
+
+TEST_CASE("Metro platform orientation follows the drag or a single existing rail", "[metro]")
+{
+	ConstructionFixture fixture;
+	const auto tile = TileXY(18, 18);
+	CHECK(GetMetroStationAxis(tile, tile) == Axis::X);
+	REQUIRE(Command<Commands::BuildMetroTrack>::Do(Execute, tile, RAILTYPE_RAIL, Track::Y).Succeeded());
+	CHECK(GetMetroStationAxis(tile, tile) == Axis::Y);
+	CHECK(GetMetroStationAxis(tile, TileXY(14, 18)) == Axis::X);
+	CHECK(GetMetroStationAxis(tile, TileXY(18, 20)) == Axis::Y);
+}
+
+TEST_CASE("Metro ramp preview chooses the hillside end and includes every grade tile", "[metro]")
+{
+	ConstructionFixture fixture;
+	for (uint y = 10; y <= 24; ++y) {
+		for (uint x = 10; x <= 24; ++x) SetTileHeight(TileXY(x, y), 3);
+	}
+	const auto head = TileXY(18, 18);
+	MakeRailNormal(head, _current_company, Track::Y, RAILTYPE_RAIL);
+	MakeMetroPortalHillside(head, DiagDirection::NW);
+	const auto direction = GetMetroPortalDirection(head);
+	REQUIRE(direction == DiagDirection::NW);
+	CHECK(GetMetroRampEnd(head, direction) == TileXY(18, 14));
+	CHECK(CountMetroTrackCells() == 0);
+	REQUIRE(Command<Commands::BuildMetroPortal>::Do(Execute, head, direction).Succeeded());
+	CHECK(CountMetroTrackCells() == 4);
 }

@@ -386,7 +386,7 @@ extern Trackdir GetOtherTrackdir(Trackdir trackdir);
  * Build or remove a dragged stretch of underground track, following the same path as surface autorail.
  * Tiles that already have the track, or cannot take it, are skipped once some track has been placed.
  */
-static CommandCost MetroTrackHelper(DoCommandFlags flags, TileIndex start_tile, TileIndex end_tile, RailType railtype, Track track, bool remove)
+static CommandCost MetroTrackHelper(DoCommandFlags flags, TileIndex start_tile, TileIndex end_tile, RailType railtype, Track track, bool remove, std::vector<TileIndex> *blocked = nullptr)
 {
 	if (!IsValidTrack(track) || !IsValidTile(start_tile) || !IsValidTile(end_tile)) return CMD_ERROR;
 	Trackdir trackdir = TrackToTrackdir(track);
@@ -404,7 +404,11 @@ static CommandCost MetroTrackHelper(DoCommandFlags flags, TileIndex start_tile, 
 			had_success = true;
 			total.AddCost(ret.GetCost());
 		} else {
-			if (!remove && ret.GetErrorMessage() == STR_ERROR_ALREADY_BUILT) had_success = true;
+			if (!remove && ret.GetErrorMessage() == STR_ERROR_ALREADY_BUILT) {
+				had_success = true;
+			} else if (blocked != nullptr) {
+				blocked->push_back(tile);
+			}
 			last_error = std::move(ret);
 			if (last_error.GetErrorMessage() == STR_ERROR_OWNED_BY) break;
 		}
@@ -414,6 +418,14 @@ static CommandCost MetroTrackHelper(DoCommandFlags flags, TileIndex start_tile, 
 		if (!IsDiagonalTrackdir(trackdir)) trackdir = GetOtherTrackdir(trackdir);
 	}
 	return had_success ? total : last_error;
+}
+
+/** Dry run the same walk as construction, recording gaps for the viewport. */
+CommandCost QuoteMetroTrack(TileIndex start, TileIndex end, RailType railtype, Track track, std::vector<TileIndex> &blocked)
+{
+	blocked.clear();
+	if (!ValParamRailType(railtype)) return CMD_ERROR;
+	return MetroTrackHelper(DoCommandFlag::QueryCost, start, end, railtype, track, false, &blocked);
 }
 
 CommandCost CmdBuildMetroTrackLong(DoCommandFlags flags, TileIndex end_tile, TileIndex start_tile, RailType railtype, Track track)

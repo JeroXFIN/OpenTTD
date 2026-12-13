@@ -6099,3 +6099,23 @@ STR_BADGE_CONFIG_FILTERS                                        :{WHITE}Badge Fi
 STR_BADGE_CONFIG_PREVIEW                                        :Preview Image
 STR_BADGE_CONFIG_NAME                                           :Name
 STR_BADGE_FILTER_ANY_LABEL                                      :Any {STRING}
+
+# Metro planning toolbar
+STR_METRO_CAPTION                                               :Underground metro  -  {STRING}
+STR_METRO_IDLE                                                  :Drag track (5) or platforms (9)  -  U for surface
+STR_METRO_TRACK                                                 :Drag a tunnel between white connection points
+STR_METRO_STATION                                               :Drag along the platform  -  Blue shows catchment
+STR_METRO_PORTAL                                                :Select straight surface rail facing a clear hillside
+STR_METRO_SIGNAL                                                :Click track for a signal or drag for a series
+STR_METRO_DEMOLISH                                              :Click to clear one item or drag to remove track
+STR_METRO_REMOVE                                                :Removal mode  -  R to resume building
+STR_METRO_CONVERT                                               :Drag to convert tunnels to the selected rail type
+STR_METRO_BLOCKED                                               :Cannot build here  -  Check the route and clearance
+STR_METRO_PARTIAL                                               :Red tiles skipped  -  {CURRENCY_LONG}
+STR_METRO_TIP_STATION                                           :{BLACK}Build a metro station (9). Drag along the tracks to set platform length and direction. R removes the platform and keeps the rails
+STR_METRO_TIP_TRACK                                             :{BLACK}Build a tunnel (5). Drag in any direction. White lights mark open track ends. Red sections cannot be built
+STR_METRO_TIP_PORTAL                                            :{BLACK}Connect to the surface (T). Select flat, straight surface rail beside a clear uphill slope. Arrows show the descent
+STR_METRO_TIP_DEMOLISH                                          :{BLACK}Remove metro infrastructure (6). Click a station, signal, portal head or track. Drag to remove a line of track
+STR_METRO_TIP_SIGNAL                                            :{BLACK}Place metro signals (S). Click to change direction, drag for a series or press R to remove
+STR_METRO_TIP_CONVERT                                           :{BLACK}Convert underground track (C). Use [ and ] to choose the target rail type
+STR_METRO_TIP_SURFACE                                           :{BLACK}Return to surface construction (U). Cancels the current tool

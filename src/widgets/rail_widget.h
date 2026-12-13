@@ -29,6 +29,9 @@ enum RailToolbarWidgets : WidgetID {
 	WID_RAT_REMOVE,         ///< Bulldozer to remove rail.
 	WID_RAT_CONVERT_RAIL,   ///< Convert other rail to this type.
 	WID_RAT_METRO,          ///< Switch between building on the surface and underground.
+	WID_RAT_LAYOUT,         ///< Selects the surface or metro tool layout.
+	WID_RAT_HINT_PLANE,     ///< Hides the help strip on the surface.
+	WID_RAT_METRO_STATUS,   ///< Current metro tool hint and construction estimate.
 };
 
 /** Widgets of the #BuildRailStationWindow class. */
