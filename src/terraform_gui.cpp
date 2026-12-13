@@ -417,7 +417,7 @@ struct TerraformToolbarWindow : Window {
 		Hotkey('W' | WKC_GLOBAL_HOTKEY, "raise", WID_TT_RAISE_LAND),
 		Hotkey('E' | WKC_GLOBAL_HOTKEY, "level", WID_TT_LEVEL_LAND),
 		Hotkey('D' | WKC_GLOBAL_HOTKEY, "dynamite", WID_TT_DEMOLISH),
-		Hotkey('U', "buyland", WID_TT_BUY_LAND),
+		Hotkey(0, "buyland", WID_TT_BUY_LAND),
 		Hotkey('I', "trees", WID_TT_PLANT_TREES),
 		Hotkey('O', "placesign", WID_TT_PLACE_SIGN),
 		Hotkey('P', "placeobject", WID_TT_PLACE_OBJECT),
