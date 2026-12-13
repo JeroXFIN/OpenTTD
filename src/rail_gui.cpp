@@ -731,6 +731,7 @@ struct BuildRailToolbarWindow : Window {
 	void OnClick([[maybe_unused]] Point pt, WidgetID widget, [[maybe_unused]] int click_count) override
 	{
 		if (widget < WID_RAT_BUILD_NS || widget > WID_RAT_METRO) return;
+		if (this->underground && std::ranges::find(surface_only_widgets, widget) != surface_only_widgets.end()) return;
 
 		if (widget == WID_RAT_METRO) {
 			SetMetroView(!IsMetroViewActive());
@@ -749,10 +750,6 @@ struct BuildRailToolbarWindow : Window {
 		this->last_user_action = widget;
 		bool started = HandlePlacePushButton(this, widget, this->GetCursorForWidget(widget), this->GetHighLightStyleForWidget(widget));
 
-		if (this->underground && started && widget == WID_RAT_BUILD_STATION) {
-			int radius = _settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED;
-			SetTileSelectBigSize(-radius, -radius, 2 * radius, 2 * radius);
-		}
 		if (this->underground && widget != WID_RAT_BUILD_SIGNALS) widget = INVALID_WIDGET; // Underground tools have no pickers but the signal one.
 		switch (widget) {
 			case WID_RAT_BUILD_DEPOT:
@@ -1070,7 +1067,10 @@ struct BuildRailToolbarWindow : Window {
 			this->SetMetroStatus(GetString(STR_METRO_REMOVE), true);
 			return;
 		}
-		if (this->last_user_action == WID_RAT_BUILD_TUNNEL) return; // Handled by presizing.
+		if (this->last_user_action == WID_RAT_BUILD_TUNNEL) {
+			if (_thd.drawstyle == HT_NONE) this->SetMetroStatus(GetString(STR_METRO_PORTAL));
+			return; // Handled by presizing.
+		}
 		if (this->last_user_action == WID_RAT_DEMOLISH) {
 			this->SetMetroStatus(GetString(STR_METRO_DEMOLISH), true);
 			return;
@@ -1080,7 +1080,12 @@ struct BuildRailToolbarWindow : Window {
 			return;
 		}
 		if (this->last_user_action == WID_RAT_CONVERT_RAIL) {
-			this->SetMetroStatus(GetString(STR_METRO_CONVERT));
+			if (_special_mouse_mode == SpecialMouseMode::Sizing && _thd.selend.x >= 0) {
+				this->ShowMetroQuote(Command<Commands::ConvertMetroRail>::Do(DoCommandFlag::QueryCost,
+						TileVirtXY(_thd.selend.x, _thd.selend.y), TileVirtXY(_thd.selstart.x, _thd.selstart.y), this->railtype, IsCtrlPressed()));
+			} else {
+				this->SetMetroStatus(GetString(STR_METRO_CONVERT));
+			}
 			return;
 		}
 
@@ -1256,10 +1261,10 @@ static constexpr std::initializer_list<NWidgetPart> _nested_build_rail_widgets =
 			NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_RAT_CONVERT_RAIL),
 							SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_CONVERT_RAIL, STR_RAIL_TOOLBAR_TOOLTIP_CONVERT_RAIL),
 			NWidget(WWT_IMGBTN, Colours::DarkGreen, WID_RAT_METRO),
-							SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Icon, STR_RAIL_TOOLBAR_TOOLTIP_METRO),
+							SetFill(0, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Badge, STR_RAIL_TOOLBAR_TOOLTIP_METRO),
 		EndContainer(),
 		NWidget(NWID_HORIZONTAL),
-			NWidget(WWT_IMGBTN, Colours::DarkBlue, WID_RAT_METRO), SetFill(1, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Icon, STR_METRO_TIP_SURFACE),
+			NWidget(WWT_IMGBTN, Colours::DarkBlue, WID_RAT_METRO), SetFill(1, 1), SetToolbarMinimalSize(1), SetSpriteTip(MetroSprite::Badge, STR_METRO_TIP_SURFACE),
 			NWidget(WWT_PANEL, Colours::DarkBlue), SetToolbarSpacerMinimalSize(), EndContainer(),
 			NWidget(WWT_IMGBTN, Colours::Blue, WID_RAT_AUTORAIL), SetFill(1, 1), SetToolbarMinimalSize(2), SetSpriteTip(SPR_IMG_AUTORAIL, STR_METRO_TIP_TRACK),
 			NWidget(WWT_IMGBTN, Colours::Blue, WID_RAT_BUILD_NS), SetFill(1, 1), SetToolbarMinimalSize(1), SetSpriteTip(SPR_IMG_RAIL_NS, STR_RAIL_TOOLBAR_TOOLTIP_BUILD_RAILROAD_TRACK),

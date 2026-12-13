@@ -30,7 +30,12 @@ static constexpr SpriteID Icon = Ground + 64;
 static constexpr SpriteID Socket = Ground + 65;
 static constexpr SpriteID Signal = Ground + 69;
 static constexpr SpriteID PortalIcon = Ground + 71;
-static constexpr uint Count = 72;
+static constexpr SpriteID Furniture = Ground + 72;
+static constexpr SpriteID Collar = Ground + 74;
+static constexpr SpriteID Stop = Ground + 78;
+static constexpr SpriteID Badge = Ground + 80;
+static constexpr SpriteID Plain = Ground + 81;
+static constexpr uint Count = 82;
 }
 
 #endif /* METRO_SPRITES_H */

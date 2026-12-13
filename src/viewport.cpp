@@ -62,6 +62,7 @@
 
 #include "stdafx.h"
 #include "metro_gui.h"
+#include "metro_sprites.h"
 #include "metro_road.h"
 #include "metro_rail.h"
 #include "core/backup_type.hpp"
@@ -122,6 +123,7 @@ struct StringSpriteToDraw {
 	uint16_t width;
 	Colours colour;
 	ViewportStringFlags flags;
+	bool metro = false; ///< Show the metro badge inside the label.
 	int32_t x;
 	int32_t y;
 };
@@ -1467,9 +1469,13 @@ static void ViewportAddStationStrings(DrawPixelInfo *dpi, const std::vector<cons
 
 	for (const BaseStation *st : stations) {
 		if (Station::IsExpected(st) && Station::From(st)->HasMetroStop()) {
-			ViewportStringFlags compact{ViewportStringFlag::Small, ViewportStringFlag::Shadow};
+			if (IsMetroViewActive() && dpi->zoom >= ZoomLevel::Out4x) continue;
+			ViewportStringFlags compact;
+			if (small) compact.Set({ViewportStringFlag::Small, ViewportStringFlag::Shadow});
+			if (!IsTransparencySet(TransparencyOption::Signs)) compact.Set(ViewportStringFlag::TransparentRect);
 			if (auto *name = ViewportAddString(dpi, &st->sign, compact, Colours::Invalid); name != nullptr) {
 				*name = GetString(STR_STATION_NAME, st->index);
+				_vd.string_sprites_to_draw.back().metro = !small;
 			}
 			continue;
 		}
@@ -1837,6 +1843,11 @@ static void ViewportDrawStrings(ZoomLevel zoom, const StringSpriteToDrawVector *
 		int left = x + WidgetDimensions::scaled.fullbevel.left;
 		int right = x + w - 1 - WidgetDimensions::scaled.fullbevel.right;
 		int top = y + WidgetDimensions::scaled.fullbevel.top;
+
+		if (ss.metro) {
+			DrawSprite(MetroSprite::Badge, PAL_NONE, left, y + ScaleGUITrad(1));
+			left += ScaleGUITrad(11);
+		}
 
 		int shadow_offset = 0;
 		if (small && ss.flags.Test(ViewportStringFlag::Shadow)) {
@@ -2359,6 +2370,7 @@ static bool CheckClickOnViewportSign(const Viewport &vp, int x, int y)
 				st = BaseStation::Get(std::get<StationID>(item.id));
 				if (!show_competitors && _local_company != st->owner && st->owner != OWNER_NONE) break;
 
+				if (IsMetroViewActive() && vp.zoom >= ZoomLevel::Out4x && Station::From(st)->HasMetroStop()) break;
 				StationFacilities facilities = st->facilities;
 				if (facilities.None()) facilities = STATION_FACILITY_GHOST;
 				if (!facilities.Any(_facility_display_opt)) break;

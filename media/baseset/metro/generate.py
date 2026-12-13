@@ -74,7 +74,7 @@ def line(u, v, track, layer):
             return 151 if along % 16 < 4 else 149
         return 2
     if layer == 'rails':
-        if d == 3:
+        if d == 3 or (track in (2, 3) and d == 2):
             return 15
         if d == 4:
             return 19
@@ -118,6 +118,15 @@ def roundel(size, post=0):
                     ink = 15
             row.append(ink)
         rows.append(row)
+    if size == 21:
+        # Station tool: show the twin yellow platform edges behind the sign.
+        for y, row in enumerate(rows):
+            wide = [0]*10 + row + [0]*10
+            for x in range(len(wide)):
+                d = abs(2*y+x-40)
+                if not wide[x] and d < 11:
+                    wide[x] = 21 if d > 8 else 50 if d > 6 else 15 if d == 3 else 2
+            rows[y] = wide
     for i in range(post):
         row = [0]*size
         row[size//2-1:size//2+2] = [1, 22, 3]
@@ -126,7 +135,7 @@ def roundel(size, post=0):
 
 
 tile(lambda u, v: 17 if u < 2 and v < 2 else 16)
-tile(lambda u, v: 154 if (u-v) % 29 else 155)
+tile(lambda u, v: 154)
 for shape in range(3):
     tile(lambda u, v: block(u, v, shape))
 for bits in range(16):
@@ -160,5 +169,72 @@ for y in range(20):
         row.append(c)
     rows.append(row)
 sprite(rows)
-assert len(sprites) == 72
+
+
+def furniture(mirror):
+    """Back platform bench, timetable case and downlighting, anchored at foot."""
+    rows = [[0] * 31 for _ in range(30)]
+
+    def paint(x, y, c):
+        rows[23 + y][15 + mirror*x] = c
+
+    # Brushed steel posts under a cantilevered strip light.
+    for x in (-9, 9):
+        for y in range(-14, 1):
+            for i, c in enumerate([2, 22, 17]):
+                paint(x+i, y-x//2, c)
+    for x in range(-13, 14):
+        for y, c in enumerate([22, 147, 149, 15, 159]):
+            paint(x, y-16-x//2, c)
+    # Blue station name board with a white route band.
+    for x in range(-8, 10):
+        for y, c in enumerate([1, 148, 146, 15 if -6 < x < 8 else 146, 146, 1]):
+            paint(x, y-11-x//2, c)
+    for x in range(-6, 8):
+        for y, c in enumerate([16, 21, 20, 17]):
+            paint(x, y-3-x//2, c)
+    sprite(rows, -15, -23)
+
+
+def arch(mirror, rear):
+    """Ribbed concrete collar and reflective hazard panels on both jambs."""
+    rows = [[0]*47 for _ in range(41)]
+    for depth in range(6, -1, -1):
+        for x in range(-15, 16):
+            for z in range(20):
+                d = x*x + max(0, z-6)**2
+                if d >= 219 or (d < 115 and not rear):
+                    continue
+                c = 16 if depth else 21
+                if rear and d < 115:
+                    # The outgoing side faces the earth. Vent slats close the back.
+                    c = 16 if d >= 90 else [3, 17, 19][z % 3]
+                    if abs(x) == 6:
+                        c = 18
+                elif depth:
+                    c = 17 if depth % 3 else 19
+                elif d > 190:
+                    c = 23
+                elif d < 140:
+                    c = 3
+                elif z < 9:
+                    c = 50 if (x+z) % 6 < 3 else 2
+                elif z < 13:
+                    c = 148
+                px = x + depth + (1 if rear else -3)
+                py = x//2 - z + (depth if rear else -depth)//2
+                rows[29+py][23+mirror*px] = c
+    sprite(rows, -23, -29)
+
+
+furniture(1)
+furniture(-1)
+for i in range(4):
+    arch(1 if i in (0, 2) else -1, i in (1, 2))
+for track in range(2):
+    tile(lambda u, v: 50 if abs(section(u, v, track)[0]) < 13 else 1)
+roundel(11)
+tile(lambda u, v: 16)
+assert len(sprites) == 82
+
 Path(__file__).resolve().parents[1].joinpath('metro.grf').write_bytes(b''.join(sprites) + b'\0\0')

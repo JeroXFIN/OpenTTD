@@ -165,7 +165,7 @@ static void DrawMetroSignal(const TileInfo *ti, const RailTypeInfo *rti, Trackdi
 static void DrawMetroMap(TileIndex tile)
 {
 	TrackBits tracks;
-	SpriteID ground = MetroSprite::Ground;
+	SpriteID ground = _cur_dpi->zoom >= ZoomLevel::Out2x ? MetroSprite::Plain : MetroSprite::Ground;
 	switch (GetTileType(tile)) {
 		case TileType::Water: ground = MetroSprite::Water; break;
 		case TileType::House:
@@ -269,7 +269,19 @@ void DrawMetroViewTile(TileInfo *ti)
 	if (cell->downhill != DiagDirection::Invalid) {
 		DrawGroundSprite(MetroSprite::Ramp + to_underlying(cell->downhill), PAL_NONE);
 	} else if (cell->station != StationID::Invalid()) {
-		DrawGroundSprite(MetroSprite::Platform + to_underlying(FindFirstTrack(cell->tracks)), PAL_NONE);
+		const bool along_x = cell->tracks.Test(Track::X);
+		const uint axis = along_x ? 0 : 1;
+		if (_cur_dpi->zoom >= ZoomLevel::Out2x) {
+			DrawGroundSprite(MetroSprite::Stop + axis, PAL_NONE);
+		} else {
+			DrawGroundSprite(MetroSprite::Platform + axis, PAL_NONE);
+			/* Keep furniture behind the train, on the far platform. */
+			const int x = ti->x + (along_x ? 8 : 2);
+			const int y = ti->y + (along_x ? 2 : 8);
+			const bool entrance = Station::Get(cell->station)->metro_platform.tile == tile;
+			AddSortableSpriteToDraw(entrance ? MetroSprite::Entrance : MetroSprite::Furniture + axis,
+					PAL_NONE, x, y, ti->z, {{}, {1, 1, 28}, {}}, IsTransparencySet(TransparencyOption::Buildings));
+		}
 	} else if (HasRailCatenaryDrawn(cell->railtype) && _cur_dpi->zoom <= ZoomLevel::Normal) {
 		DrawMetroCatenary(ti, cell->railtype, cell->tracks);
 	}
@@ -388,6 +400,9 @@ void DrawMetroSurfaceTile(const TileInfo *ti)
 	} else {
 		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[direction], false);
 	}
+	/* Frame the mouth without replacing the base set's hillside or vehicle occlusion. */
+	AddSortableSpriteToDraw(MetroSprite::Collar + to_underlying(direction), PAL_NONE, ti->x + 8, ti->y + 8, ti->z,
+			{{}, {1, 1, 22}, {}});
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, rear_sep[direction]);
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, *ti, front_sep[direction]);
 }
