@@ -24,6 +24,7 @@
 #include "base_media_sounds.h"
 
 #include "table/sprites.h"
+#include "metro_sprites.h"
 
 #include "safeguards.h"
 
@@ -212,7 +213,8 @@ static void LoadSpriteTables()
 	_grfconfig.insert(std::begin(_grfconfig), std::move(default_extra));
 	_grfconfig.insert(std::next(std::begin(_grfconfig)), std::move(baseset_extra));
 
-	LoadNewGRF(SPR_NEWGRFS_BASE, 2);
+	if (LoadGrfFile("metro.grf", MetroSprite::Badge, false) != MetroSprite::Count) UserError("Invalid metro.grf sprite count");
+	LoadNewGRF(MetroSprite::Badge + MetroSprite::Count, 2);
 
 	uint total_extra_graphics = SPR_NEWGRFS_BASE - SPR_OPENTTD_BASE;
 	Debug(Facility::Sprite, Severity::Info, "Checking sprites from fallback grf");

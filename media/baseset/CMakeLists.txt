@@ -14,6 +14,7 @@ set(BASESET_SOURCE_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/orig_win.obs
 )
 set(BASESET_OTHER_SOURCE_FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/metro.grf
         ${CMAKE_CURRENT_SOURCE_DIR}/openttd.grf
         ${CMAKE_CURRENT_SOURCE_DIR}/opntitle.dat
         ${CMAKE_CURRENT_SOURCE_DIR}/orig_extra.grf
