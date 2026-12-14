@@ -2423,6 +2423,47 @@ static void CheckNextTrainTile(Train *consist)
 }
 
 /**
+ * Claim the way out of a surface depot for a train whose route continues underground.
+ * The surface path reservation does not follow metro portals, so it can never reserve such a route.
+ * @param v The train in the depot.
+ * @return std::nullopt when the route does not use the metro and the surface reservation applies,
+ *         otherwise whether the train may leave.
+ */
+static std::optional<bool> TryLeaveDepotOnLayeredPath(Train *v)
+{
+	if (!HasMetroRail() || !IsValidTile(v->dest_tile)) return std::nullopt;
+
+	const RailLocation depot{v->tile};
+	const DiagDirection exitdir = GetRailDepotDirection(v->tile);
+	const Trackdir exit_trackdir = DiagDirToDiagTrackdir(exitdir);
+	const RailLocation next = MetroStep(depot, exitdir);
+	const TrackdirBits next_trackdirs = GetMetroTrackStatus(next, ReverseDiagDir(exitdir)).trackdirs & DiagdirReachesTrackdirs(exitdir);
+
+	/* A path signal right outside the depot: claim the layered path through it now. */
+	if (next_trackdirs.Count() == 1) {
+		const Trackdir next_trackdir = FindFirstTrackdir(next_trackdirs);
+		if (!IsRailOnewaySignalBlocking(next, next_trackdir)) {
+			std::optional<bool> reserved = TryReserveLayeredSignal(v, depot, exit_trackdir, next, next_trackdir);
+			if (reserved.has_value()) {
+				if (*reserved) v->HandlePathfindingResult(true);
+				return reserved;
+			}
+		}
+	}
+
+	bool uses_metro = false;
+	if (!IsValidTrack(YapfMetroChooseTrainTrack(v, depot, exit_trackdir, uses_metro)) || !uses_metro) return std::nullopt;
+	v->HandlePathfindingResult(true);
+
+	/* The path is claimed at its first path signal. Until then, wait for the track ahead to be free. */
+	if (HasReservedTracks(next.tile, DiagdirReachesTracks(exitdir))) return false;
+	for (Trackdir trackdir : next_trackdirs) {
+		if (!CanEnterLayeredReservedTrack(v, next, TrackdirToTrack(trackdir))) return false;
+	}
+	return true;
+}
+
+/**
  * Will the train stay in the depot the next tick?
  * @param v %Train to check.
  * @return True if it stays in the depot, false otherwise.
@@ -2473,7 +2514,13 @@ static bool CheckTrainStayInDepot(Train *v)
 	}
 
 	/* Only leave when we can reserve a path to our destination. */
-	if (seg_state == SigSegState::Path && !TryPathReserve(v) && v->force_proceed == TFP_NONE) {
+	std::optional<bool> layered_exit = seg_state == SigSegState::Path && v->force_proceed == TFP_NONE ? TryLeaveDepotOnLayeredPath(v) : std::nullopt;
+	if (layered_exit == false) {
+		SetWindowClassesDirty(WindowClass::TrainList);
+		MarkTrainAsStuck(v);
+		return true;
+	}
+	if (seg_state == SigSegState::Path && !layered_exit.has_value() && !TryPathReserve(v) && v->force_proceed == TFP_NONE) {
 		/* No path and no force proceed. */
 		SetWindowClassesDirty(WindowClass::TrainList);
 		MarkTrainAsStuck(v);
@@ -2639,7 +2686,19 @@ void FreeTrainTrackReservation(const Train *consist)
 static Track DoTrainPathfind(const Train *v, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found, bool do_track_reservation, PBSTileInfo *dest, TileIndex *final_dest)
 {
 	if (final_dest != nullptr) *final_dest = INVALID_TILE;
-	return YapfTrainChooseTrack(v, tile, enterdir, tracks, path_found, do_track_reservation, dest, final_dest);
+	Track track = YapfTrainChooseTrack(v, tile, enterdir, tracks, path_found, do_track_reservation, dest, final_dest);
+	if (!path_found && HasMetroRail()) {
+		/* The surface pathfinder does not follow metro portals. A destination it cannot
+		 * reach may be underground, so ask the layered search before calling the train lost.
+		 * It reserves nothing: layered paths are claimed at their path signals. */
+		bool layered_path_found = false;
+		Track layered_track = YapfMetroChooseTrainTrackAt(v, tile, enterdir, tracks, layered_path_found);
+		if (layered_path_found) {
+			path_found = true;
+			return layered_track;
+		}
+	}
+	return track;
 }
 
 /**
@@ -3295,6 +3354,20 @@ static inline void AffectSpeedByZChange(Train *consist, int z_diff)
 	}
 }
 
+/**
+ * The side a train part leaves a cell by when it travels along its track there.
+ * @param tracks The track the part is on.
+ * @param direction The direction the part moves in when it enters the cell.
+ * @return The exit side; \a direction when the part is not on a single plain track.
+ */
+static DiagDirection GetTrackExitdir(TrackBits tracks, DiagDirection direction)
+{
+	tracks &= TRACK_BIT_ALL;
+	if (tracks.Count() != 1) return direction;
+	const Trackdir trackdir = TrackEnterdirToTrackdir(FindFirstTrack(tracks), direction);
+	return IsValidTrackdir(trackdir) ? TrackdirToExitdir(trackdir) : direction;
+}
+
 static bool TrainMovedChangeSignals(TileIndex tile, DiagDirection dir)
 {
 	if (IsTileType(tile, TileType::Railway) &&
@@ -3531,6 +3604,7 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 
 		GetNewVehiclePosResult gp = GetNewVehiclePos(v);
 		RailLocation old_rail = v->GetRailLocation();
+		const TrackBits old_track = v->track;
 		RailLocation new_rail{gp.new_tile, old_rail.layer};
 		if (v->track != Track::Wormhole) {
 			/* Not inside tunnel */
@@ -3604,6 +3678,8 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						if (layered_signal == true) {
 							routed_track = TrackdirToTrack(next_dir);
 							red_signals.Reset(routed_track);
+							/* Reserving needs a route to the destination. */
+							first->HandlePathfindingResult(true);
 						}
 					}
 					if (layered_signal == false) {
@@ -3616,6 +3692,13 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 						bool uses_metro = false;
 						Track next = YapfMetroChooseTrainTrack(first, old_rail, v->GetVehicleTrackdir(), uses_metro);
 						if (IsValidTrack(next) && (uses_metro || metro_move) && bits.Test(next)) routed_track = next;
+						/* The layered search sees both layers, so its answer decides whether the train is lost.
+						 * On the surface without a route, ChooseTrainTrack below decides. */
+						if (IsValidTrack(next)) {
+							first->HandlePathfindingResult(true);
+						} else if (metro_move) {
+							first->HandlePathfindingResult(false);
+						}
 					}
 					if (metro_move) {
 						chosen_track = IsValidTrack(routed_track) ? routed_track : FindFirstTrack(bits);
@@ -3837,12 +3920,13 @@ bool TrainController(Train *v, Vehicle *nomove, bool reverse)
 
 		if (update_signals_crossing) {
 			/* As on the surface: the front occupies the block ahead of the cell it enters, and
-			 * the tail frees the block behind the cell it leaves, which a signal on that cell bounds. */
+			 * the tail frees the block behind the cell it leaves, which a signal on that cell bounds.
+			 * Follow the track through the cell: on a curve its ends are not opposite each other. */
 			if (v->IsMovingFront() && v->rail_layer == RailLayer::Underground) {
-				UpdateSignalsOnSegment(new_rail, enterdir, v->owner);
+				UpdateSignalsOnSegment(new_rail, GetTrackExitdir(v->track, enterdir), v->owner);
 			}
 			if (v->GetMovingNext() == nullptr && old_rail.layer == RailLayer::Underground) {
-				UpdateSignalsOnSegment(old_rail, ReverseDiagDir(enterdir), v->owner);
+				UpdateSignalsOnSegment(old_rail, GetTrackExitdir(old_track, ReverseDiagDir(enterdir)), v->owner);
 			}
 			if (v->IsMovingFront() && v->rail_layer == RailLayer::Surface) {
 				if (TrainMovedChangeSignals(gp.new_tile, enterdir) && !HasLayeredTrainReservation(first)) {

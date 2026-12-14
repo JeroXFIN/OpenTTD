@@ -74,6 +74,18 @@ Track YapfMetroChooseTrack(Owner owner, RailTypes railtypes, RailLocation origin
 
 /** Resolve the train's current order over both rail layers. */
 Track YapfMetroChooseTrainTrack(const Train *train, RailLocation origin, Trackdir trackdir, bool &uses_metro);
+
+/**
+ * Choose a track on a surface tile for the train's current order with a route search over both rail layers.
+ * The surface pathfinder does not follow metro portals, so this finds routes it cannot.
+ * @param train The train.
+ * @param tile The surface tile the train is about to enter.
+ * @param enterdir The direction the train enters the tile from.
+ * @param tracks The tracks to choose from.
+ * @param[out] path_found Whether a route to the destination was found.
+ * @return The track of the cheapest route, or Track::Invalid if none was found.
+ */
+Track YapfMetroChooseTrainTrackAt(const Train *train, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found);
 struct LayeredRailTrack;
 std::vector<LayeredRailTrack> YapfFindLayeredSignalPath(const Train *train, RailLocation origin, Trackdir trackdir);
 
