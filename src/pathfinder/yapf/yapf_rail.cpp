@@ -845,6 +845,24 @@ Track YapfMetroChooseTrainTrack(const Train *train, RailLocation origin, Trackdi
 	return route.first_track;
 }
 
+Track YapfMetroChooseTrainTrackAt(const Train *train, TileIndex tile, DiagDirection enterdir, TrackBits tracks, bool &path_found)
+{
+	path_found = false;
+	if (!HasMetroRail() || !IsValidTile(train->dest_tile)) return Track::Invalid;
+
+	const MetroDestination destination = GetMetroOrderDestination(train);
+	Track best = Track::Invalid;
+	uint best_cost = UINT_MAX;
+	for (Track track : tracks) {
+		MetroRoute route = FindMetroRoute(train->owner, train->compatible_railtypes, {tile}, TrackEnterdirToTrackdir(track, enterdir), destination);
+		if (route.end == INVALID_TILE || route.cost >= best_cost) continue;
+		best = track;
+		best_cost = route.cost;
+	}
+	path_found = IsValidTrack(best);
+	return best;
+}
+
 std::vector<LayeredRailTrack> YapfFindLayeredSignalPath(const Train *train, RailLocation origin, Trackdir trackdir)
 {
 	std::vector<LayeredRailTrack> path;

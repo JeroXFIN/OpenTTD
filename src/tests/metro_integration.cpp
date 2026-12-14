@@ -841,6 +841,106 @@ TEST_CASE("Layered path holds cross portals and remain until the tail clears", "
 	CHECK_FALSE(HasLayeredTrainReservation(train));
 }
 
+TEST_CASE("A train routed through the metro to a destination the surface cannot reach is not lost", "[metro]")
+{
+	DepotRouteFixture fixture;
+	/* As in a common terminus: a return line joins just outside the depot, its one-way path
+	 * signal facing the depot. The depot's block then has a junction and a path signal entry. */
+	MakeRailNormal(TrackTile(5), METRO_OWNER, TrackBits{Track::X, Track::Right}, RAILTYPE_RAIL);
+	MakeRailNormal(TileXY(5, ROW + 1), METRO_OWNER, Track::Left, RAILTYPE_RAIL);
+	for (uint x = 6; x <= 8; ++x) MakeRailNormal(TileXY(x, ROW + 1), METRO_OWNER, Track::X, RAILTYPE_RAIL);
+	BuildSurfaceSignal(TileXY(6, ROW + 1), SignalType::PathOneWay, Trackdir::X_NE);
+
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	bool left = false;
+	bool ever_lost = false;
+	for (int i = 0; i < 6000 && !AtDepot(train, fixture.east); ++i) {
+		CallVehicleTicks();
+		left |= !train->IsInDepot();
+		ever_lost |= train->vehicle_flags.Test(VehicleFlag::PathfinderLost);
+	}
+	CHECK(left);
+	CHECK(AtDepot(train, fixture.east));
+	CHECK_FALSE(ever_lost);
+}
+
+TEST_CASE("A train leaves a depot through a path signal right in front of it into the metro", "[metro]")
+{
+	DepotRouteFixture fixture;
+	BuildSurfaceSignal(TrackTile(4), SignalType::PathOneWay, Trackdir::X_SW);
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	bool left = false;
+	bool ever_lost = false;
+	for (int i = 0; i < 6000 && !AtDepot(train, fixture.east); ++i) {
+		CallVehicleTicks();
+		left |= !train->IsInDepot();
+		ever_lost |= train->vehicle_flags.Test(VehicleFlag::PathfinderLost);
+	}
+	CHECK(left);
+	CHECK(AtDepot(train, fixture.east));
+	CHECK_FALSE(ever_lost);
+	CHECK_FALSE(HasLayeredTrainReservation(train));
+}
+
+TEST_CASE("Underground path signals a reserving train has passed turn green once their block is empty", "[metro]")
+{
+	DepotRouteFixture fixture;
+	const RailLocation first{TileXY(21, ROW + 2), RailLayer::Underground};
+	const RailLocation second{TileXY(25, ROW + 2), RailLayer::Underground};
+	REQUIRE(BuildMetroSignals(first.tile, Track::X, SignalType::PathOneWay, 1).Succeeded());
+	REQUIRE(BuildMetroSignals(second.tile, Track::X, SignalType::PathOneWay, 1).Succeeded());
+	REQUIRE(HasRailPathSignal(first, Trackdir::X_SW));
+	REQUIRE(HasRailPathSignal(second, Trackdir::X_SW));
+
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	bool passed_second = false;
+	for (int i = 0; i < 6000 && !AtDepot(train, fixture.east); ++i) {
+		CallVehicleTicks();
+		passed_second |= train->GetMovingBack()->GetRailLocation() == RailLocation{TileXY(26, ROW + 2), RailLayer::Underground};
+	}
+	REQUIRE(passed_second);
+	REQUIRE(AtDepot(train, fixture.east));
+	/* The block between the two signals is plain and empty, so its entry signal shows green, as on the surface. */
+	CHECK(IsRailSignalGreen(first, Trackdir::X_SW));
+}
+
+TEST_CASE("An underground path signal turns green again after a train leaves a block that ends on a curve", "[metro]")
+{
+	DepotRouteFixture fixture;
+	/* Build a one-way path signal facing the direction of travel. */
+	auto build_signal = [](RailLocation location, Track track, Trackdir travel) {
+		const Trackdir first = TrackToTrackdir(track);
+		const Trackdir along = SignalAlongTrackdir(first) == KillFirstBit(SignalOnTrack(track)) ? first : ReverseTrackdir(first);
+		REQUIRE(BuildMetroSignals(location.tile, track, SignalType::PathOneWay, travel == along ? 2 : 1).Succeeded());
+		REQUIRE(HasRailPathSignal(location, travel));
+	};
+	const RailLocation entry{TileXY(18, ROW + 1), RailLayer::Underground};
+	const RailLocation curve{TileXY(18, ROW + 2), RailLayer::Underground};
+	const Track curve_track = FindCurve(DiagDirection::SE, DiagDirection::SW);
+	build_signal(entry, Track::Y, Trackdir::Y_SE);
+	build_signal(curve, curve_track, TrackEnterdirToTrackdir(curve_track, DiagDirection::SE));
+	/* The block between them is the curve cell alone: plain, so the entry signal shows green. */
+	REQUIRE(IsRailSignalGreen(entry, Trackdir::Y_SE));
+
+	Train *train = AssembleConsist(fixture.west, DiagDirection::SW, 3);
+	fixture.InsertDepotOrder(train, 0, fixture.east);
+	StartTrain(train);
+	bool saw_red = false;
+	for (int i = 0; i < 6000 && !AtDepot(train, fixture.east); ++i) {
+		CallVehicleTicks();
+		saw_red |= !IsRailSignalGreen(entry, Trackdir::Y_SE);
+	}
+	REQUIRE(AtDepot(train, fixture.east));
+	CHECK(saw_red);
+	CHECK(IsRailSignalGreen(entry, Trackdir::Y_SE));
+}
+
 TEST_CASE("Connected surface block signals observe underground occupancy without aliasing", "[metro]")
 {
 	DepotRouteFixture fixture;
@@ -1375,6 +1475,41 @@ TEST_CASE("Underground block signals turn red as a train enters their block and 
 	REQUIRE(run_until([&] { return train->Last()->GetRailLocation() == Underground(16); }));
 	CHECK(IsRailSignalGreen(first, Trackdir::X_NE));
 	CHECK_FALSE(IsRailSignalGreen(second, Trackdir::X_NE));
+}
+
+TEST_CASE("Underground path signals into a plain block turn green again once a train has left it", "[metro]")
+{
+	MetroFixture fixture;
+	_settings_game.difficulty.vehicle_breakdowns = VehicleBreakdowns::None;
+	const RailLocation first = Underground(21);
+	const RailLocation second = Underground(17);
+	REQUIRE(BuildMetroSignals(first.tile, Track::X, SignalType::PathOneWay, 2).Succeeded());
+	REQUIRE(BuildMetroSignals(second.tile, Track::X, SignalType::PathOneWay, 2).Succeeded());
+	/* Like surface path signals, they show green into a free block without junctions. */
+	REQUIRE(IsRailSignalGreen(first, Trackdir::X_NE));
+	REQUIRE(IsRailSignalGreen(second, Trackdir::X_NE));
+
+	Train *train = AssembleConsist(TileXY(6, 6), DiagDirection::SW, 0);
+	PlaceMovingEngine(train, Underground(24), 8);
+	train->direction = Direction::NE;
+	for (Train *u = train->Next(); u != nullptr; u = u->Next()) {
+		PlaceMovingEngine(u, Underground(25), 8);
+		u->direction = Direction::NE;
+	}
+
+	auto run_until = [&](auto done) {
+		for (int i = 0; i < 2000; ++i) {
+			if (done()) return true;
+			CallVehicleTicks();
+		}
+		return done();
+	};
+	REQUIRE(run_until([&] { return train->GetRailLocation() == Underground(19); }));
+	CHECK_FALSE(IsRailSignalGreen(first, Trackdir::X_NE));
+
+	/* Once the whole train has passed the second signal, the block behind it is empty again. */
+	REQUIRE(run_until([&] { return train->Last()->GetRailLocation() == Underground(15); }));
+	CHECK(IsRailSignalGreen(first, Trackdir::X_NE));
 }
 
 TEST_CASE("Underground path signals clear before a train reaches them, so it does not brake", "[metro]")
